@@ -7,10 +7,10 @@ Ticket: [Bene77-w/os-install-crashcart#4](https://github.com/Bene77-w/os-install
 - **USB:** Composite-Gerät mit drei HID-Interfaces (alle ohne Report-ID, je eigener Endpoint):
   1. **Boot-Keyboard** (`SubClass=1`, `Protocol=1`), 8-Byte-Report laut HID-1.11 Appendix B.1.
   2. **Boot-Mouse relativ** (`SubClass=1`, `Protocol=2`), 3-Byte-Report laut HID-1.11 Appendix B.2 – die einzige Maus, die BIOS/UEFI zuverlässig versteht.
-  3. **Absolute Maus** (`SubClass=0`, `Protocol=0`, Report-Protokoll) im Stil des QEMU-`usb-tablet`: Desktop-Mouse-Collection mit absoluten X/Y (0…32767), 16 Bit. Kein Digitizer im MVP.
+  3. **Absolute Maus** (`SubClass=0`, `Protocol=0`, Report-Protokoll) im Stil des QEMU-`usb-tablet`: Desktop-Mouse-Collection mit absoluten X/Y (0…32767), 16 Bit, 7-Byte-Report. Kein Digitizer im MVP.
   4. Optional später: **Consumer Control** (`Usage Page 0x0C`) für Medien-/Lautstärketasten. Kein System-Control/Power (laut Karte ausgeschlossen).
-- **UART:** Newline-getrennte ASCII-Frames `@<seq> <OP> [args…] *<CRC16>\n` mit CRC-16/CCITT-FALSE. Absoluter Zustand pro Befehl (`KEY`, `MOUSEABS`, `MOUSEREL`, `RELEASE_ALL`), ACK/ERR mit Sequenznummer, Retry mit Duplikaterkennung. Firmware-Watchdog (500 ms ohne gültigen Frame) und Host-Heartbeat (200 ms) lösen beide `RELEASE_ALL` aus.
-- **Wichtigste Hardware-Falle:** Der ESP32-S3 hat nur **ein USB-PHY** für USB-OTG (HID am Ziel) und USB-Serial-JTAG (CDC-ACM am Host). Beides gleichzeitig geht nur mit externem PHY. Der Host-Link muss daher ein **separater physischer UART** (USB-UART-Bridge, z. B. `/dev/ttyUSB0`) sein, nicht der native USB-Serial-JTAG des ESP32-S3 ([ESP-USB: Hardware Connection / External PHY](https://docs.espressif.com/projects/esp-usb/en/latest/esp32s3/usb_device.html)).
+- **UART:** Newline-getrennte ASCII-Frames `@<seq> <OP> [args…] *<CRC16>\n` mit CRC-16/CCITT-FALSE. Absoluter Zustand pro Befehl (`KEY`, `MOUSEABS`, `MOUSEREL`, `RELEASE_ALL`), ACK/ERR mit Sequenznummer, Retry mit Duplikaterkennung (nur letzter finaler Eintrag; transiente Fehler nie cachen). Firmware-Watchdog (500 ms ohne gültigen Frame) und Host-Heartbeat (200 ms) lösen beide `RELEASE_ALL` aus.
+- **Wichtigste Hardware-Falle:** Der ESP32-S3 hat nur **ein USB-PHY** für USB-OTG (HID am Ziel) und USB-Serial-JTAG (CDC-ACM am Host). Beides gleichzeitig geht nur mit externem PHY. Der Host-Link muss daher ein **separater physischer UART** sein, nicht der native USB-Serial-JTAG des ESP32-S3. Beim ESP32-S3-DevKitC-1 ist das der vorhandene UART-/COM-Port mit CP210x- bzw. CH343-Brücke; es braucht keine zusätzliche Hardware ([ESP-USB: Hardware Connection / External PHY](https://docs.espressif.com/projects/esp-usb/en/latest/esp32s3/usb_device.html)).
 
 ---
 
@@ -24,13 +24,13 @@ Grundsatz: **Ein Interface pro HID-Funktion, keine Report-IDs.** Boot-Interfaces
 |---|---|---|---|---|---|
 | 0 | Boot-Keyboard | `0x03 / 0x01 / 0x01` | `0x81`, 8 B | 8 B: `mods`, `reserved=0`, 6×Keycode | 10 ms |
 | 1 | Boot-Mouse relativ | `0x03 / 0x01 / 0x02` | `0x82`, 8 B | 3 B: `buttons`, `dx` (int8), `dy` (int8) | 10 ms |
-| 2 | Absolute Maus | `0x03 / 0x00 / 0x00` | `0x83`, 8 B | 8 B: `buttons`, `x` (uint16 LE), `y` (uint16 LE), `wheel`, `pan` | 10 ms |
+| 2 | Absolute Maus | `0x03 / 0x00 / 0x00` | `0x83`, 8 B | 7 B: `buttons`, `x` (uint16 LE), `y` (uint16 LE), `wheel`, `pan` | 10 ms |
 | 3 (optional) | Consumer Control | `0x03 / 0x00 / 0x00` | `0x84`, 8 B | 2 B: Usage-ID (uint16 LE) | 10 ms |
 
 - **Device/Config:** `bDeviceClass = 0` (Interface-defined), eine Configuration, `bNumInterfaces = 3` (bzw. 4), Bus-powered, kein IAD nötig (jedes Interface ist eine eigene HID-Funktion). HID-Descriptor-Version `0x0111` setzt TinyUSB automatisch (`TUD_HID_DESCRIPTOR` in [`usbd.h`](https://github.com/hathach/tinyusb/blob/b6c2d86551c2009892a9f82006896acb0f8a1b5d/src/device/usbd.h)).
 - **Keyboard:** `TUD_HID_REPORT_DESC_KEYBOARD()` (TinyUSB-Template entspricht HID 1.11 B.1) + `tud_hid_n_keyboard_report(0, 0, modifiers, keycodes)`. Report ist immer 8 Bytes, auch im Report-Protokoll, weil kein Report-ID existiert.
 - **Boot-Mouse:** exakt den B.2-Descriptor verwenden (Buttons 1–3, 5 Bit Padding, X/Y relativ −127…127) und immer 3 Bytes mit `tud_hid_n_report(1, 0, report, 3)` senden. Damit gibt es **keine protokollabhängige Reportlänge**. (Alternative: TinyUSB-`TUD_HID_REPORT_DESC_MOUSE()` mit 5-Byte-Report und Boot-Zweig wie im ESP-IDF-Beispiel; unnötig, solange kein Rad gebraucht wird.)
-- **Absolute Maus:** `TUD_HID_REPORT_DESC_ABSMOUSE()` (Buttons 1–5, X/Y 16 Bit absolut 0…0x7FFF, relative Wheel/Pan) + `tud_hid_n_abs_mouse_report(2, 0, buttons, x, y, 0, 0)`. Das entspricht der Collection/Logik des QEMU-`usb-tablet`-Descriptors ([`hw/usb/dev-hid.c`](https://github.com/qemu/qemu/blob/75cad51ead69055b4b192587856afffb5df63f9b/hw/usb/dev-hid.c)), der in VMs mit Windows- und Linux-Gästen Standard ist. `x`/`y` werden vom Host auf 0…32767 normiert.
+- **Absolute Maus:** `TUD_HID_REPORT_DESC_ABSMOUSE()` (Buttons 1–5, X/Y 16 Bit absolut 0…0x7FFF, relative Wheel/Pan) + `tud_hid_n_abs_mouse_report(2, 0, buttons, x, y, 0, 0)`. Der TinyUSB-Report ist 7 Bytes (`hid_abs_mouse_report_t`: 1 + 2 + 2 + 1 + 1). Das entspricht der Collection/Logik des QEMU-`usb-tablet`-Descriptors ([`hw/usb/dev-hid.c`](https://github.com/qemu/qemu/blob/75cad51ead69055b4b192587856afffb5df63f9b/hw/usb/dev-hid.c)), der in VMs mit Windows- und Linux-Gästen Standard ist. `x`/`y` werden vom Host auf 0…32767 normiert.
 - **Serial:** Die von esp_tinyusb aus der eFuse-MAC erzeugte 12-stellige Seriennummer verwenden (eindeutig pro Chip, verhindert Device-Instance-Kollisionen bei mehreren Crashcarts/Re-Plug) ([ESP-USB: Serial Number](https://docs.espressif.com/projects/esp-usb/en/latest/esp32s3/usb_device.html)).
 - **Endpoints:** ESP32-S3 USB-OTG hat EP0 + 6 zusätzliche Endpoints, max. 5 IN-Endpoints inkl. EP0 ([ESP-USB: Features](https://docs.espressif.com/projects/esp-usb/en/latest/esp32s3/usb_device.html)). 3–4 HID-IN-Endpoints + EP0 passen. `CONFIG_TINYUSB_HID_COUNT` in menuconfig auf 3 (später 4) setzen; `esp_tinyusb` hat keine eigene HID-API, HID läuft direkt über TinyUSB ([`esp_tinyusb/README.md`](https://github.com/espressif/esp-usb/blob/61f97a8e482ea01b20e7cc09eaf2960a6207e55f/device/esp_tinyusb/README.md), [`Kconfig`](https://github.com/espressif/esp-usb/blob/61f97a8e482ea01b20e7cc09eaf2960a6207e55f/device/esp_tinyusb/Kconfig)).
 
@@ -63,7 +63,7 @@ Grundsatz: **Ein Interface pro HID-Funktion, keine Report-IDs.** Boot-Interfaces
 
 ### 2.1 Transport und Randbedingungen
 
-- **Physischer UART** über USB-UART-Bridge (nicht USB-Serial-JTAG, siehe Kurzfassung/ESP-USB-Doku). 115200 8N1, kein Hardware-Flow-Control nötig; Befehle sind kurz (< 100 Bytes).
+- **Physischer UART** über den vorhandenen UART-/COM-Port des DevKits (USB-UART-Bridge, nicht USB-Serial-JTAG, siehe Kurzfassung/ESP-USB-Doku). 115200 8N1, kein Hardware-Flow-Control nötig; Befehle sind kurz (< 100 Bytes).
 - ASCII-Tokens statt JSON/Binary: direkt mit `pyserial` lesbar, im Serial-Monitor debugbar, ohne JSON-Parser auf dem ESP32 testbar. Alle Payloads sind Hex/Dezimal-Tokens.
 - Codierung: ASCII, Großbuchstaben für Ops, Hex ohne `0x` (`00…FF`, 16-Bit `0000…7FFF`), Argumente durch einzelne Leerzeichen getrennt.
 
@@ -88,6 +88,7 @@ Grundsatz: **Ein Interface pro HID-Funktion, keine Report-IDs.** Boot-Interfaces
 | Op | Argumente | Wirkung | Idempotent |
 |---|---|---|---|
 | `PING` | – | Heartbeat, keine HID-Änderung; Antwort `OK` | ja |
+| `HELLO` | – | Session-Start: leert den Dedup-Speicher, keine HID-Änderung; Antwort `OK` | ja |
 | `KEY` | `mods_hex k1_hex … k6_hex` | Setzt kompletten Keyboard-Report (Modifier-Maske + genau 6 Keycodes, `00` = leer). 6KRO; Duplikate/Hosts prüfen. | ja (absoluter Zustand) |
 | `MOUSEABS` | `buttons_hex x_hex y_hex` | Setzt absoluten Maus-Report: Buttons 1–5 (Bit 0–4), `x,y` in `0000…7FFF`. | ja |
 | `MOUSEREL` | `buttons_hex dx_dec dy_dec` | Relativer Boot-Mouse-Report: Buttons 1–3, `dx,dy` als signed Dezimalzahl je Aufruf in `-127…127` (größere Bewegungen vom Host in mehrere Frames splitten); setzt den Button-Zustand des relativen Interfaces. | nein ohne Duplikaterkennung → `seq`-Dedup nötig |
@@ -103,7 +104,7 @@ Grundsatz: **Ein Interface pro HID-Funktion, keine Report-IDs.** Boot-Interfaces
   - `@<seq> OK*<crc16>\n`
   - `@<seq> ERR <code>*<crc16>\n` mit Code: `01` CRC/Framing (nur falls überhaupt antwortbar), `02` unbekanntes Op, `03` ungültiges Argument, `04` HID/USB nicht bereit (nicht mounted/Endpoint blockiert), `05` beschäftigt − erneut versuchen.
 - **Bedeutung von `OK`:** Frame gültig, Befehl akzeptiert und HID-Report erfolgreich an TinyUSB übergeben (bzw. bei `PING`/`RELEASE_ALL` ausgeführt). Bei `ERR 04/05` hat der Host nichts angewendet.
-- **Sequenz + Dedup:** Der ESP32 merkt sich die letzten 8 `(seq, Antwort)`-Paare. Kommt derselbe `seq` erneut (ACK verloren), wird die gespeicherte Antwort erneut gesendet, ohne den Befehl erneut anzuwenden. So sind auch `MOUSEREL` und Reset-/Reconnect-Fälle sicher.
+- **Sequenz + Dedup:** Wegen Stop-and-Wait merkt sich der ESP32 nur den letzten `(seq, Payload-CRC, Antwort)`-Eintrag. Kommt derselbe `seq` mit demselben Payload-CRC erneut (ACK verloren), wird die gespeicherte Antwort erneut gesendet, ohne den Befehl erneut anzuwenden. Gespeichert werden nur `OK` und endgültige Fehler (`ERR 02`/`03`); transiente Antworten (`ERR 04`/`05`) werden nie gecacht. Beim Verbindungsaufbau sendet der Host `HELLO`, das den Dedup-Speicher leert; so kann eine wiederverwendete `seq` nach Host-Neustart nicht auf ein altes `OK` treffen.
 - **Host-Retry:** Antwort-Timeout 100 ms, max. 3 Versuche, gleiche `seq`; dazwischen 20 ms Pause. Nach 3 Fehlversuchen: best-effort `RELEASE_ALL`, Session abbrechen und Fehler melden (keine weitere blinde Eingabe).
 - **Host-Fehlerbehandlung:** `ERR 02/03` sind Softwarefehler → sofort abbrechen + `RELEASE_ALL`; `ERR 04` → warten bis Ziel-USB mounted ist (Neuverbindung/Polling) oder abbrechen; `ERR 05` → normaler Retry.
 
@@ -137,19 +138,19 @@ Grundsatz: **Ein Interface pro HID-Funktion, keine Report-IDs.** Boot-Interfaces
 | Linux | `usbhid` setzt Boot-Interfaces `HID_QUIRK_NOGET` und für Boot-Keyboard LEDs (`usbhid_set_leds`); kein Vendor-Treiber nötig | Reports/Descriptor konsistent halten; LED-Ausgabe akzeptieren |
 | Linux | Zwei Maus-Interfaces erzeugen zwei Evdev-Geräte; absolute Maus muss im Treiber als absolut erkannt werden | Absoluten Report-Descriptor vollständig/ korrekt (16-Bit, 0…0x7FFF, absolute Flags) spenden; als QEMU-Tablet-Muster testen |
 | Windows | Inbox `MOUHID`/`MOUCLASS` und `KBDHID` übernehmen HID-TLCs automatisch; Tastatur/Maus-TLCs werden exklusiv vom System geöffnet | Keine Vendor-HID-Collection für Steuerung nötig (Steuerung läuft über UART); Standard-TLCs + Separate Interfaces |
-| Windows | Falsche absolute Achsen/fehlender Report-Descriptor → Cursor-/Gerätefehler; Digitizer würde Touch/Pen auslösen | Absolute Desktop-Mouse-Collection (QEMU-Stil), keinen Digitizer; 8-Byte-Report exakt zum Descriptor passend |
+| Windows | Falsche absolute Achsen/fehlender Report-Descriptor → Cursor-/Gerätefehler; Digitizer würde Touch/Pen auslösen | Absolute Desktop-Mouse-Collection (QEMU-Stil), keinen Digitizer; 7-Byte-Report exakt zum Descriptor passend |
 | Windows | Zwei Geräte mit gleicher Seriennummer kollidieren in Device-Instances | esp_tinyusb-Default-Seriennummer aus eFuse-MAC nutzen |
-| Hardware | USB-OTG (HID) und USB-Serial-JTAG (CDC-ACM) teilen ein PHY | Host-Link als separaten UART-Bridge-Chip auslegen; nicht `/dev/ttyACM0` des ESP32-S3 für beides erwarten |
+| Hardware | USB-OTG (HID) und USB-Serial-JTAG (CDC-ACM) teilen ein PHY | Host-Link über den vorhandenen UART-/COM-Port (CP210x/CH343) führen; nativen USB nur für Ziel-HID verwenden |
 | Fehlerfall | Host stirbt/ Kabel wackelt → Modifier bleibt gedrückt, Installer bekommt Dauerfeuer | 500 ms Link-Watchdog im ESP32, 200 ms Host-Heartbeat, `RELEASE_ALL` bei Timeout/Detach/Suspend/Exception |
 | Fehlerfall | Firmware hängt → Tasten bleiben gedrückt | `esp_task_wdt` + USB-Detach/Reinit; Host erkennt fehlende ACKs und bricht ab |
-| Retry | Verlorenes ACK bei relativer Mausbewegung → doppelte Bewegung | `seq` + 8-Eintrag-Dedup im ESP32; relative Deltas in `[-127,127]` splitten |
+| Retry | Verlorenes ACK bei relativer Mausbewegung → doppelte Bewegung | `seq` + letzter-Eintrag-Dedup (nur `OK`/terminale Fehler; `HELLO` leert) im ESP32; relative Deltas in `[-127,127]` splitten |
 
 ---
 
 ## 4. Konkrete Empfehlung für den MVP (Zusammenfassung)
 
-1. **USB-Composite mit 3 HID-Interfaces, keine Report-IDs:** Boot-Keyboard (8 B), Boot-Mouse relativ (3 B), absolute Desktop-Mouse (16-Bit 0…0x7FFF, Report-Protokoll). Consumer-Control und Digitizer nicht im MVP.
-2. **Host-Link:** separater UART-Bridge-Chip, ASCII-Frames `@seq OP args*CRC16\n`, Zustandsbefehle `KEY`/`MOUSEABS`/`MOUSEREL`/`RELEASE_ALL`/`PING`, ACK/ERR mit Sequenz und Dedup, 100 ms Timeout/3 Retries.
+1. **USB-Composite mit 3 HID-Interfaces, keine Report-IDs:** Boot-Keyboard (8 B), Boot-Mouse relativ (3 B), absolute Desktop-Mouse (7 B, 16-Bit 0…0x7FFF, Report-Protokoll). Consumer-Control und Digitizer nicht im MVP.
+2. **Host-Link:** vorhandener UART-/COM-Port des DevKits, ASCII-Frames `@seq OP args*CRC16\n`, Zustandsbefehle `KEY`/`MOUSEABS`/`MOUSEREL`/`RELEASE_ALL`/`PING`/`HELLO`, ACK/ERR mit Sequenz und letzter-Eintrag-Dedup, 100 ms Timeout/3 Retries.
 3. **Sicherheit:** 500 ms Device-Watchdog + 200 ms Host-Heartbeat + `RELEASE_ALL` bei jedem Fehler-/Abbruchpfad; Task-Watchdog gegen Firmware-Hänger.
 4. **Reihenfolge der Umsetzung/Prüfung:** zuerst Boot-Keyboard + relative Boot-Mouse (BIOS/UEFI-Frontier), dann absolute Maus für Linux/Windows-Installer, Consumer-Tasten nur bei Bedarf.
 
