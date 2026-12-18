@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import http.client
 import os
 import subprocess
 import sys
@@ -234,7 +235,7 @@ def run_preview(
                     data = response.read() if online else b""
                 if data and not stop_event.is_set():
                     GLib.idle_add(update_frame, data)
-            except (urllib.error.URLError, OSError, TimeoutError):
+            except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError):
                 stop_event.wait(0.5)
                 continue
             delay = interval - (time.monotonic() - started)

@@ -47,7 +47,7 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
 Voraussetzungen: Linux, Python 3.12, `ustreamer` (z. B.
 `sudo apt install ustreamer`), `Pillow` und `pyserial`; für das
 Vorschaufenster zusätzlich GTK3 über PyGObject (`python3-gi`,
-`gir1.2-gtk-3.0`).
+`python3-gi-cairo`, `gir1.2-gtk-3.0`).
 
 ```bash
 cd /home/bene/Projekte/local_kvm

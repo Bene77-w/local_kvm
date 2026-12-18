@@ -1,3 +1,4 @@
+import fcntl
 import os
 import subprocess
 import sys
@@ -8,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from crashcart_mediator import daemon
+from crashcart_mediator import daemon, preview as preview_module
 from crashcart_mediator.client import send_request, socket_path
 from crashcart_mediator.preview import PreviewProcess, preview_enabled
 from crashcart_mediator.serial_port import Ch9329Client
@@ -114,6 +115,68 @@ class PreviewProcessTests(unittest.TestCase):
             preview.stop()
 
 
+class PreviewMainTests(unittest.TestCase):
+    def test_single_instance_lock_keeps_second_window_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / "preview.lock"
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                with mock.patch.object(preview_module, "run_preview") as run:
+                    code = preview_module.main([
+                        "--snapshot-url", "http://127.0.0.1:8080/snapshot",
+                        "--lock-file", str(lock_path),
+                    ])
+                self.assertEqual(code, 0)
+                run.assert_not_called()
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+
+    def test_main_runs_preview_and_releases_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / "preview.lock"
+            with mock.patch.object(preview_module, "run_preview", return_value=0) as run:
+                code = preview_module.main([
+                    "--snapshot-url", "http://127.0.0.1:8080/snapshot",
+                    "--lock-file", str(lock_path),
+                ])
+            self.assertEqual(code, 0)
+            run.assert_called_once()
+            fd = os.open(lock_path, os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+
+
+class _BlockingFakeProcess:
+    def __init__(self):
+        self.returncode: int | None = None
+        self._finished = threading.Event()
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.returncode = -15
+        self._finished.set()
+
+    def kill(self):
+        self.returncode = -9
+        self._finished.set()
+
+    def wait(self, timeout=None):
+        if not self._finished.wait(timeout):
+            raise subprocess.TimeoutExpired("preview", timeout)
+        return self.returncode
+
+    def close_window(self):
+        self.returncode = 0
+        self._finished.set()
+
+
 class _FakeProductionCapture(FakeCapture):
     snapshot_url = "http://127.0.0.1:18080/snapshot"
 
@@ -169,6 +232,52 @@ class ProductionDaemonPreviewTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
             preview = _FakePreview.instances[0]
             self.assertTrue(preview.stopped)
+
+    def test_daemon_keeps_running_after_preview_window_closes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = _FakeProductionCapture([fixture_image("desktop_valid.png")])
+            client = Ch9329Client(FakeCh9329ComPort())
+            spawned: list[_BlockingFakeProcess] = []
+
+            def fake_popen(*args, **kwargs):
+                process = _BlockingFakeProcess()
+                spawned.append(process)
+                return process
+
+            with mock.patch.object(daemon, "UstreamerCapture", return_value=capture), \
+                    mock.patch.object(daemon, "open_serial_client", return_value=client), \
+                    mock.patch.dict(
+                        os.environ, {"DISPLAY": ":0", "CRASHCART_PREVIEW": ""}
+                    ), \
+                    mock.patch.object(preview_module.subprocess, "Popen", side_effect=fake_popen):
+                thread = threading.Thread(
+                    target=daemon.run_production_daemon, args=(tmp,), daemon=True
+                )
+                thread.start()
+                try:
+                    path = socket_path(tmp)
+                    deadline = time.monotonic() + 3.0
+                    while not path.exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(path.exists())
+                    self.assertEqual(len(spawned), 1)
+
+                    spawned[0].close_window()
+                    self.assertFalse(capture.stopped)
+                    shot = send_request(
+                        "screenshot", {"timeout": 1.0}, controller="test", state_dir=tmp,
+                        auto_start=False, timeout=5.0,
+                    )
+                    self.assertEqual(shot["width"], 1280)
+
+                    send_request(
+                        "stop", {}, controller="test", state_dir=tmp,
+                        auto_start=False, timeout=5.0,
+                    )
+                finally:
+                    thread.join(timeout=3.0)
+            self.assertFalse(thread.is_alive())
+            self.assertTrue(capture.stopped)
 
 
 if __name__ == "__main__":
