@@ -24,9 +24,11 @@ der Vermittler Eingaben mit Exit-Code 2 ab; `screenshot`, `wait`, `info`
 und die Not-Freigabe `release` gehen auch ohne.
 
 Fehlt dir eine Funktion, schreibe keine eigenen Skripte gegen den seriellen
-Port oder `ustreamer` und beende den Vermittler nicht (`crashcart stop`
-schaltet den Capture-Stream ab, ohne Stream meldet der Stick kein HDMI und
-das Ziel zeigt kein Bild). Melde die Lücke stattdessen dem Betreiber.
+Port oder `ustreamer` und beende den Vermittler nicht für Experimente
+(`crashcart stop` schaltet den Capture-Stream ab, ohne Stream meldet der
+Stick kein HDMI und das Ziel zeigt kein Bild). Ergänze die Funktion mit
+Test im Vermittler, wenn du am Projekt entwickelst, sonst melde die Lücke
+dem Betreiber.
 
 ## Arbeitsregel
 
