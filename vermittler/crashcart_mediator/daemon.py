@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import signal
 import socket
 import time
 from pathlib import Path
@@ -60,25 +61,7 @@ class MediatorDaemon:
         self._stop_requested = False
         self._lock_fd: int | None = None
 
-    def _check_controller(self, action: str, controller: str, params: dict) -> None:
-        if action in READ_ONLY_ACTIONS:
-            return
-        if action == "layout" and "layout" not in params:
-            return
-        now = time.monotonic()
-        if self.active_controller is None:
-            self.active_controller = controller
-            self.last_activity = now
-            return
-        if self.active_controller != controller:
-            if now - self.last_activity < self.lease_timeout:
-                raise MediatorError(
-                    f"anderer steuernder Agent aktiv: {self.active_controller}", "busy"
-                )
-            self.active_controller = controller
-        self.last_activity = now
-
-    def _dispatch(self, action: str, params: dict) -> dict:
+    def _validate_action_params(self, action: str, params: dict) -> None:
         if action not in ACTION_PARAMS:
             raise MediatorError(f"unbekannte Aktion: {action}", "invalid")
         unknown = set(params) - set(ACTION_PARAMS[action])
@@ -86,6 +69,15 @@ class MediatorDaemon:
             raise MediatorError(
                 f"unbekannte Parameter für {action}: {', '.join(sorted(unknown))}", "invalid"
             )
+
+    def _is_mutating(self, action: str, params: dict) -> bool:
+        if action in READ_ONLY_ACTIONS:
+            return False
+        if action == "layout" and "layout" not in params:
+            return False
+        return True
+
+    def _dispatch(self, action: str, params: dict) -> dict:
         method_name = ACTION_METHODS.get(action, action)
         method = getattr(self.mediator, method_name, None)
         if method is None:
@@ -110,10 +102,26 @@ class MediatorDaemon:
                 self.active_controller = None
                 return {"released": True}
             return {"released": False, "active_controller": self.active_controller}
-        self._check_controller(action, controller, params)
-        return self._dispatch(action, params)
+        self._validate_action_params(action, params)
+        mutating = self._is_mutating(action, params)
+        now = time.monotonic()
+        if mutating and self.active_controller not in (None, controller):
+            if now - self.last_activity < self.lease_timeout:
+                raise MediatorError(
+                    f"anderer steuernder Agent aktiv: {self.active_controller}", "busy"
+                )
+        result = self._dispatch(action, params)
+        now = time.monotonic()
+        if mutating:
+            self.active_controller = controller
+            self.last_activity = now
+        elif self.active_controller == controller:
+            self.last_activity = now
+        return result
 
     def _acquire_lock(self) -> None:
+        if self._lock_fd is not None:
+            return
         self.state_dir.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
@@ -123,35 +131,52 @@ class MediatorDaemon:
             raise MediatorError("Vermittler-Daemon läuft bereits", "busy") from exc
         self._lock_fd = fd
 
-    def _cleanup(self) -> None:
-        try:
-            self.mediator.release_all(raise_on_error=False)
-        finally:
+    def _release_lock(self) -> None:
+        if self._lock_fd is not None:
             try:
-                self.mediator.capture.stop()
+                fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self._lock_fd)
+                self._lock_fd = None
+
+    def _cleanup(self) -> None:
+        mediator = self.mediator
+        if mediator is not None:
+            try:
+                mediator.release_all(raise_on_error=False)
             finally:
                 try:
-                    self.mediator.client.close()
-                except Exception:  # noqa: BLE001 - Aufräumen darf nicht scheitern
-                    pass
-                if self.socket_path.exists():
+                    mediator.capture.stop()
+                finally:
                     try:
-                        self.socket_path.unlink()
-                    except OSError:
+                        mediator.client.close()
+                    except Exception:  # noqa: BLE001 - Aufräumen darf nicht scheitern
                         pass
-                if self._lock_fd is not None:
-                    try:
-                        fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
-                    finally:
-                        os.close(self._lock_fd)
-                        self._lock_fd = None
+        if self.socket_path.exists():
+            try:
+                self.socket_path.unlink()
+            except OSError:
+                pass
+        self._release_lock()
 
     def serve_forever(self) -> None:
         self._acquire_lock()
         if self.socket_path.exists():
             self.socket_path.unlink()
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old_handlers: dict[int, object] = {}
+
+        def stop_on_signal(_signum, _frame):
+            raise KeyboardInterrupt
+
         try:
+            for signal_number in (signal.SIGTERM, signal.SIGINT):
+                try:
+                    old_handlers[signal_number] = signal.getsignal(signal_number)
+                    signal.signal(signal_number, stop_on_signal)
+                except ValueError:
+                    # Nicht im Hauptthread (z. B. Tests): Signale nicht umlenken.
+                    old_handlers.pop(signal_number, None)
             server.bind(str(self.socket_path))
             os.chmod(self.socket_path, 0o600)
             server.listen(8)
@@ -195,14 +220,41 @@ class MediatorDaemon:
                         except OSError:
                             pass
         finally:
+            for signal_number, old_handler in old_handlers.items():
+                try:
+                    signal.signal(signal_number, old_handler)
+                except (ValueError, TypeError):
+                    pass
             server.close()
             self._cleanup()
 
 
 def run_production_daemon(state_dir: str | Path) -> None:
-    capture = UstreamerCapture()
-    capture.start()
-    client = open_serial_client()
-    mediator = Mediator(client, capture, state_dir)
-    daemon = MediatorDaemon(mediator, state_dir)
-    daemon.serve_forever()
+    daemon = MediatorDaemon(None, state_dir)
+    daemon._acquire_lock()
+    capture: UstreamerCapture | None = None
+    client = None
+    try:
+        try:
+            capture = UstreamerCapture()
+            capture.start()
+            client = open_serial_client()
+        except BaseException:
+            if capture is not None:
+                capture.stop()
+            daemon._release_lock()
+            raise
+        mediator = Mediator(client, capture, state_dir)
+        daemon.mediator = mediator
+        daemon.serve_forever()
+    except BaseException:
+        if daemon.mediator is None:
+            if capture is not None:
+                capture.stop()
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            daemon._release_lock()
+        raise

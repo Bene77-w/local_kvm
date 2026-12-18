@@ -9,9 +9,9 @@ Du steuerst ein Zielgerät (`nuk`), das nur über HDMI-Bild und USB-HID
 erreichbar ist. Der Vermittler auf dem Host hält Capture-Stick und COM-Port
 exklusiv; öffne niemals selbst `/dev/video*` oder `/dev/tty*`. Nutze nur die
 CLI (im Repo `vermittler/bin/crashcart`, im PATH ggf. `crashcart`). Jeder
-Befehl gibt JSON aus und liefert Exit-Codes: `0` Erfolg, `2` ungültige
-Eingabe, `3` Timeout, `4` Hardware-/Capture-/Gerätefehler, `5` anderer
-steuernder Agent aktiv.
+Befehl gibt JSON aus (auch Syntaxfehler) und liefert Exit-Codes: `0` Erfolg,
+`1` interner Fehler, `2` ungültige Eingabe, `3` Timeout, `4`
+Hardware-/Capture-/Gerätefehler, `5` anderer steuernder Agent aktiv.
 
 ## Arbeitsregel
 
@@ -127,8 +127,9 @@ crashcart release-controller
 - `info` liefert Firmware-Version, Ziel-USB-Status (`usb_ready`),
   Tastatur-LEDs, Schlafstatus, aktuelles Layout und letzte Screenshotgröße.
 - Es gibt höchstens einen aktiven steuernden Agenten (Kennung über
-  `--controller`/`CRASHCART_CONTROLLER`). Meldet ein Befehl Exit-Code 5
-  (`busy`), nicht parallel weiterarbeiten; der andere Agent muss mit
+  `--controller`/`CRASHCART_CONTROLLER`). Der Lease läuft nach 300 s ohne
+  Aktivität des aktiven Agenten ab. Meldet ein Befehl Exit-Code 5 (`busy`),
+  nicht parallel weiterarbeiten; der andere Agent muss mit
   `release-controller` übergeben. Bei Übergabe am Ende `release` und
   `release-controller` ausführen.
 

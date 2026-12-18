@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -13,14 +14,46 @@ from .errors import MediatorError
 from .geometry import (
     MAX_SCREENSHOT_WIDTH,
     chunk_relative,
+    scale_dimensions,
     screenshot_to_abs,
 )
-from .image_ops import difference_ratio, is_placeholder, save_screenshot, scale_for_agent
+from .image_ops import difference_ratio, image_signature, is_placeholder, scale_for_agent
 from .keyboard import char_chords, get_layout, parse_key_spec
 from .protocol import Ch9329Error
 from .serial_port import Ch9329Client
 
 BUTTON_BITS = {"left": 0x01, "right": 0x02, "middle": 0x04}
+MAX_SCROLL_AMOUNT = 1000
+MAX_RELATIVE_DISTANCE = 20000
+
+
+def _finite_number(
+    value: object,
+    name: str,
+    *,
+    minimum: float | None = 0.0,
+    allow_minimum: bool = True,
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise MediatorError(f"{name} muss eine endliche Zahl sein", "invalid")
+    if minimum is not None:
+        if allow_minimum:
+            if value < minimum:
+                raise MediatorError(f"{name} muss mindestens {minimum} sein", "invalid")
+        elif value <= minimum:
+            raise MediatorError(f"{name} muss größer als {minimum} sein", "invalid")
+    return float(value)
+
+
+def _integer(value: object, name: str, *, minimum: int | None = None,
+             maximum: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise MediatorError(f"{name} muss eine ganze Zahl sein", "invalid")
+    if minimum is not None and value < minimum:
+        raise MediatorError(f"{name} muss mindestens {minimum} sein", "invalid")
+    if maximum is not None and value > maximum:
+        raise MediatorError(f"{name} darf höchstens {maximum} sein", "invalid")
+    return value
 
 
 class Mediator:
@@ -37,7 +70,7 @@ class Mediator:
         self.screenshots_dir = self.state_dir / "screenshots"
         self.max_screenshot_width = max_screenshot_width
         self._layout = "us"
-        self._last_image: Image.Image | None = None
+        self._last_signature: Image.Image | None = None
         self._last_size: tuple[int, int] | None = None
         self._abs_x = 2048
         self._abs_y = 2048
@@ -126,9 +159,9 @@ class Mediator:
             time.sleep(interval)
 
     def _store_last(self, frame: Image.Image) -> tuple[int, int]:
-        self._last_image = frame.copy()
-        scaled = scale_for_agent(frame, self.max_screenshot_width)
-        self._last_size = (scaled.width, scaled.height)
+        self._last_signature = image_signature(frame)
+        width, height = scale_dimensions(frame.width, frame.height, self.max_screenshot_width)
+        self._last_size = (width, height)
         return self._last_size
 
     def _ensure_size(self) -> tuple[int, int]:
@@ -146,16 +179,20 @@ class Mediator:
             raise MediatorError(str(exc), "invalid") from exc
 
     def screenshot(self, timeout: float = 10.0, output: str | None = None) -> dict:
+        timeout = _finite_number(timeout, "timeout", allow_minimum=False)
         frame = self._wait_valid_frame(timeout=timeout)
-        width, height = self._store_last(frame)
+        scaled = scale_for_agent(frame, self.max_screenshot_width)
         if output:
             path = Path(output)
         else:
             self._screenshot_counter += 1
             path = self.screenshots_dir / f"screenshot-{int(time.time() * 1000)}-{self._screenshot_counter}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
         # Nicht Platzhalter: frame ist bereits validiert.
-        save_screenshot(frame, path, self.max_screenshot_width)
-        return {"path": str(path), "width": width, "height": height}
+        scaled.save(path, format="PNG")
+        self._last_signature = image_signature(frame)
+        self._last_size = (scaled.width, scaled.height)
+        return {"path": str(path.resolve()), "width": scaled.width, "height": scaled.height}
 
     # ------------------------------------------------------------------ Tastatur
 
@@ -181,8 +218,7 @@ class Mediator:
             modifiers, keys = parse_key_spec(spec)
         except ValueError as exc:
             raise MediatorError(str(exc), "invalid") from exc
-        if hold < 0:
-            raise MediatorError("hold darf nicht negativ sein", "invalid")
+        hold = _finite_number(hold, "hold")
         with self._guard():
             self._press_and_release(modifiers, keys, hold)
         return {"spec": spec, "modifiers": modifiers, "keys": keys}
@@ -198,10 +234,9 @@ class Mediator:
             modifiers, keys = parse_key_spec(spec)
         except ValueError as exc:
             raise MediatorError(str(exc), "invalid") from exc
-        if duration <= 0:
-            raise MediatorError("duration muss positiv sein", "invalid")
-        if interval < 0 or hold < 0:
-            raise MediatorError("interval/hold dürfen nicht negativ sein", "invalid")
+        duration = _finite_number(duration, "duration", allow_minimum=False)
+        interval = _finite_number(interval, "interval")
+        hold = _finite_number(hold, "hold")
         count = 0
         deadline = time.monotonic() + duration
         with self._guard():
@@ -222,8 +257,8 @@ class Mediator:
         delay: float = 0.0,
     ) -> dict:
         target_layout = self._layout if layout is None else layout.lower()
-        if hold < 0 or delay < 0:
-            raise MediatorError("hold/delay dürfen nicht negativ sein", "invalid")
+        hold = _finite_number(hold, "hold")
+        delay = _finite_number(delay, "delay")
         try:
             chords: list[tuple[int, int]] = []
             for char in text:
@@ -255,6 +290,8 @@ class Mediator:
             ) from None
 
     def move(self, x: float, y: float) -> dict:
+        x = _finite_number(x, "x", minimum=None)
+        y = _finite_number(y, "y", minimum=None)
         abs_x, abs_y = self._to_abs(x, y)
         with self._guard():
             self._abs(0, abs_x, abs_y, 0)
@@ -272,8 +309,9 @@ class Mediator:
             self._abs(0, abs_x, abs_y, 0)
 
     def click(self, x: float, y: float, button: str = "left", hold: float = 0.05) -> dict:
-        if hold < 0:
-            raise MediatorError("hold darf nicht negativ sein", "invalid")
+        hold = _finite_number(hold, "hold")
+        x = _finite_number(x, "x", minimum=None)
+        y = _finite_number(y, "y", minimum=None)
         button_bit = self._button_bit(button)
         abs_x, abs_y = self._to_abs(x, y)
         with self._guard():
@@ -288,8 +326,7 @@ class Mediator:
         hold: float = 0.05,
         interval: float = 0.08,
     ) -> dict:
-        if interval < 0:
-            raise MediatorError("interval darf nicht negativ sein", "invalid")
+        interval = _finite_number(interval, "interval")
         self.click(x, y, button=button, hold=hold)
         time.sleep(interval)
         self.click(x, y, button=button, hold=hold)
@@ -299,8 +336,7 @@ class Mediator:
         return self.click(x, y, button="right", hold=hold)
 
     def scroll(self, amount: int) -> dict:
-        if not isinstance(amount, int):
-            raise MediatorError("amount muss eine ganze Zahl sein", "invalid")
+        amount = _integer(amount, "amount", minimum=-MAX_SCROLL_AMOUNT, maximum=MAX_SCROLL_AMOUNT)
         if amount == 0:
             return {"amount": 0, "abs": [self._abs_x, self._abs_y]}
         remaining = amount
@@ -312,8 +348,8 @@ class Mediator:
         return {"amount": amount, "abs": [self._abs_x, self._abs_y]}
 
     def rmove(self, dx: int, dy: int) -> dict:
-        if not isinstance(dx, int) or not isinstance(dy, int):
-            raise MediatorError("dx/dy müssen ganze Zahlen sein", "invalid")
+        dx = _integer(dx, "dx", minimum=-MAX_RELATIVE_DISTANCE, maximum=MAX_RELATIVE_DISTANCE)
+        dy = _integer(dy, "dy", minimum=-MAX_RELATIVE_DISTANCE, maximum=MAX_RELATIVE_DISTANCE)
         steps = chunk_relative(dx, dy)
         with self._guard():
             for step_x, step_y in steps:
@@ -322,8 +358,9 @@ class Mediator:
 
     def rclick(self, dx: int, dy: int, button: str = "left", hold: float = 0.05) -> dict:
         button_bit = self._button_bit(button)
-        if hold < 0:
-            raise MediatorError("hold darf nicht negativ sein", "invalid")
+        hold = _finite_number(hold, "hold")
+        dx = _integer(dx, "dx", minimum=-MAX_RELATIVE_DISTANCE, maximum=MAX_RELATIVE_DISTANCE)
+        dy = _integer(dy, "dy", minimum=-MAX_RELATIVE_DISTANCE, maximum=MAX_RELATIVE_DISTANCE)
         steps = chunk_relative(dx, dy)
         with self._guard():
             for step_x, step_y in steps:
@@ -345,8 +382,7 @@ class Mediator:
         button: str = "left",
         duration: float = 0.3,
     ) -> dict:
-        if duration < 0:
-            raise MediatorError("duration darf nicht negativ sein", "invalid")
+        duration = _finite_number(duration, "duration")
         button_bit = self._button_bit(button)
         start_x, start_y = self._to_abs(x1, y1)
         end_x, end_y = self._to_abs(x2, y2)
@@ -380,23 +416,18 @@ class Mediator:
         interval: float = 0.1,
         threshold: float = 0.002,
     ) -> dict:
-        if timeout <= 0:
-            raise MediatorError("timeout muss positiv sein", "invalid")
-        baseline = self._last_image
+        timeout = _finite_number(timeout, "timeout", allow_minimum=False)
+        interval = _finite_number(interval, "interval", allow_minimum=False)
+        threshold = _finite_number(threshold, "threshold")
+        if not 0.0 <= threshold <= 1.0:
+            raise MediatorError("threshold muss zwischen 0 und 1 liegen", "invalid")
+        baseline = self._last_signature
         if baseline is None:
-            baseline = self._wait_valid_frame(timeout=min(timeout, 5.0))
+            baseline = image_signature(self._wait_valid_frame(timeout=min(timeout, 5.0)))
         start = time.monotonic()
         deadline = start + timeout
         while time.monotonic() < deadline:
-            try:
-                frame = self.capture.fetch(timeout=max(0.2, min(2.0, deadline - time.monotonic())))
-            except MediatorError as exc:
-                if time.monotonic() >= deadline:
-                    raise MediatorError(
-                        "Timeout: Bild hat sich nicht geändert", "timeout"
-                    ) from exc
-                time.sleep(interval)
-                continue
+            frame = self.capture.fetch(timeout=max(0.2, min(2.0, deadline - time.monotonic())))
             if is_placeholder(frame):
                 time.sleep(interval)
                 continue
@@ -420,32 +451,29 @@ class Mediator:
         stable_frames: int = 3,
         threshold: float = 0.002,
     ) -> dict:
-        if timeout <= 0:
-            raise MediatorError("timeout muss positiv sein", "invalid")
-        if stable_frames < 2:
-            raise MediatorError("stable_frames muss mindestens 2 sein", "invalid")
+        timeout = _finite_number(timeout, "timeout", allow_minimum=False)
+        interval = _finite_number(interval, "interval", allow_minimum=False)
+        threshold = _finite_number(threshold, "threshold")
+        if not 0.0 <= threshold <= 1.0:
+            raise MediatorError("threshold muss zwischen 0 und 1 liegen", "invalid")
+        stable_frames = _integer(stable_frames, "stable_frames", minimum=2)
         start = time.monotonic()
         deadline = start + timeout
         previous: Image.Image | None = None
         stable_comparisons = 0
         while time.monotonic() < deadline:
-            try:
-                frame = self.capture.fetch(timeout=max(0.2, min(2.0, deadline - time.monotonic())))
-            except MediatorError as exc:
-                if time.monotonic() >= deadline:
-                    raise MediatorError("Timeout: Bild wurde nicht stabil", "timeout") from exc
-                time.sleep(interval)
-                continue
+            frame = self.capture.fetch(timeout=max(0.2, min(2.0, deadline - time.monotonic())))
             if is_placeholder(frame):
                 previous = None
                 stable_comparisons = 0
                 time.sleep(interval)
                 continue
-            if previous is not None and difference_ratio(previous, frame) <= threshold:
+            signature = image_signature(frame)
+            if previous is not None and difference_ratio(previous, signature) <= threshold:
                 stable_comparisons += 1
             else:
                 stable_comparisons = 0
-            previous = frame
+            previous = signature
             if stable_comparisons >= stable_frames - 1:
                 width, height = self._store_last(frame)
                 return {

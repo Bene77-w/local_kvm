@@ -66,33 +66,50 @@ class UstreamerCapture:
             return
         if not Path(self.device).exists():
             raise MediatorError(f"Capture-Gerät nicht gefunden: {self.device}", "hardware")
+        if not os.access(self.device, os.R_OK | os.W_OK):
+            raise MediatorError(f"Capture-Gerät nicht lesbar/schreibbar: {self.device}", "hardware")
         resolved = shutil.which(self.binary) if not os.path.isabs(self.binary) else self.binary
         if not resolved or not Path(resolved).exists():
             raise MediatorError(f"ustreamer nicht gefunden: {self.binary}", "hardware")
         try:
-            self._process = subprocess.Popen(
+            process = subprocess.Popen(
                 [resolved, *self.command()[1:]],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
         except OSError as exc:
             raise MediatorError(f"ustreamer-Start fehlgeschlagen: {exc}", "hardware") from exc
+        self._process = process
 
         deadline = time.monotonic() + self.startup_timeout
         last_error: Exception | None = None
         while time.monotonic() < deadline:
-            if self._process.poll() is not None:
+            if process.poll() is not None:
+                self.stop()
                 raise MediatorError(
-                    f"ustreamer wurde beendet (Exit-Code {self._process.returncode})",
+                    f"ustreamer wurde beendet (Exit-Code {process.returncode})",
                     "hardware",
                 )
             try:
                 raw = self._snapshot_bytes(0.5)
                 Image.open(io.BytesIO(raw)).verify()
-                return
             except Exception as exc:  # noqa: BLE001 - Startphase: Retry bis Timeout
+                if process.poll() is not None:
+                    self.stop()
+                    raise MediatorError(
+                        f"ustreamer wurde beendet (Exit-Code {process.returncode}): {exc}",
+                        "hardware",
+                    ) from exc
                 last_error = exc
                 time.sleep(0.1)
+                continue
+            if process.poll() is not None:
+                self.stop()
+                raise MediatorError(
+                    f"ustreamer wurde beendet (Exit-Code {process.returncode})",
+                    "hardware",
+                )
+            return
         self.stop()
         raise MediatorError(f"Capture-Stick liefert kein Bild: {last_error}", "hardware")
 
@@ -112,9 +129,14 @@ class UstreamerCapture:
     def _snapshot_bytes(self, timeout: float) -> bytes:
         try:
             with urllib.request.urlopen(self.snapshot_url, timeout=max(0.1, timeout)) as response:
+                headers = response.headers
                 data = response.read()
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             raise MediatorError(f"kein Snapshot von ustreamer: {exc}", "hardware") from exc
+        if headers.get("X-UStreamer-Online") is None:
+            raise MediatorError(
+                f"Snapshot auf {self.snapshot_url} stammt nicht von ustreamer", "hardware"
+            )
         if not data:
             raise MediatorError("ustreamer lieferte leeren Snapshot", "hardware")
         return data

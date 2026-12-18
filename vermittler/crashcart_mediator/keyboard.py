@@ -286,27 +286,37 @@ def parse_key_spec(spec: str) -> tuple[int, list[int]]:
     """Parst z. B. 'ctrl+alt+Delete' in Modifier-Maske und HID-Usages."""
     if not spec or not spec.strip():
         raise ValueError("Tastenangabe ist leer")
+    if spec == "+":
+        spec = "plus"
+    elif spec.endswith("++"):
+        spec = spec[:-2] + "+plus"
     modifiers = 0
     keys: list[int] = []
+    us_layout = _us_layout()
     for raw in spec.split("+"):
-        token = raw.strip().lower()
+        raw_token = raw.strip()
+        token = raw_token.lower()
         if not token:
             raise ValueError(f"ungültige Tastenangabe: {spec!r}")
         if token in MODIFIERS:
             modifiers |= MODIFIERS[token]
             continue
-        usage = KEY_TOKENS.get(token)
-        if usage is None and len(token) == 1:
-            usage = (
-                _LETTER_USAGE.get(token)
-                or _DIGIT_USAGE.get(token)
-                or _PUNCT_USAGE.get(token)
-            )
-        if usage is None:
-            raise ValueError(f"unbekannte Taste: {raw!r}")
-        if usage in keys:
-            raise ValueError(f"Taste mehrfach angegeben: {raw!r}")
-        keys.append(usage)
+        if token == "plus":
+            chords = us_layout["+"]
+        elif len(raw_token) == 1:
+            chords = us_layout.get(raw_token)
+            if chords is None:
+                raise ValueError(f"unbekannte Taste: {raw!r}")
+        else:
+            usage = KEY_TOKENS.get(token)
+            if usage is None:
+                raise ValueError(f"unbekannte Taste: {raw!r}")
+            chords = ((0, usage),)
+        for extra_modifiers, usage in chords:
+            modifiers |= extra_modifiers
+            if usage in keys:
+                raise ValueError(f"Taste mehrfach angegeben: {raw!r}")
+            keys.append(usage)
     if not keys:
         raise ValueError(f"keine Nicht-Modifier-Taste in {spec!r}")
     if len(keys) > 6:

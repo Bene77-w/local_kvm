@@ -13,11 +13,16 @@ gcc -std=c11 -Wall -Wextra -Werror -pedantic \
 ./firmware/test/build/test_ch9329
 
 echo "==> Syntaxprüfung: Testwerkzeug"
-python3 -m py_compile firmware/tools/ch9329_send.py
+if [ -x "$repo_root/.venv/bin/python" ]; then
+    py="$repo_root/.venv/bin/python"
+else
+    py="${PYTHON:-python3}"
+fi
+"$py" -m py_compile firmware/tools/ch9329_send.py
 
 echo "==> Python-Tests: Vermittler"
-python3 -m compileall -q vermittler/crashcart_mediator vermittler/tests
-PYTHONPATH=vermittler python3 -m unittest discover -s vermittler/tests -t vermittler
+"$py" -m compileall -q vermittler/crashcart_mediator vermittler/tests
+PYTHONPATH=vermittler "$py" -m unittest discover -s vermittler/tests -t vermittler
 
 idf_path="${IDF_PATH:-$HOME/esp/esp-idf}"
 if [ -f "$idf_path/export.sh" ]; then

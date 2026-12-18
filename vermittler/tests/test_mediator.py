@@ -139,6 +139,55 @@ class MediatorInputTests(unittest.TestCase):
         self.assertEqual(self.port.rel_reports[-1], bytes([0x01, 0, 0, 0, 0]))
         self.assertEqual(self.port.abs_reports[-1][1], 0x00)
 
+    def test_mouse_error_releases_buttons(self):
+        def fail(cmd, payload):
+            return cmd == CMD_MS_ABS and (payload[1] & 0xFF) != 0
+
+        self.port.fail_when = fail
+        with self.assertRaises(MediatorError):
+            self.mediator.click(100, 100, hold=0)
+        self.assertEqual(self.port.keyboard_reports[-1], bytes(8))
+        self.assertEqual(self.port.rel_reports[-1], bytes([0x01, 0, 0, 0, 0]))
+        self.assertEqual(self.port.abs_reports[-1][1], 0x00)
+
+    def test_drag_error_releases_button(self):
+        calls = {"count": 0}
+
+        def fail(cmd, payload):
+            if cmd == CMD_MS_ABS and (payload[1] & 0xFF) != 0:
+                calls["count"] += 1
+                return calls["count"] >= 2
+            return False
+
+        self.port.fail_when = fail
+        with self.assertRaises(MediatorError):
+            self.mediator.drag(100, 100, 200, 200, duration=0.02)
+        self.assertEqual(self.port.abs_reports[-1][1], 0x00)
+        self.assertEqual(self.port.rel_reports[-1], bytes([0x01, 0, 0, 0, 0]))
+
+    def test_input_limits_and_wait_validation(self):
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.scroll(1001)
+        self.assertEqual(ctx.exception.kind, "invalid")
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.rmove(20001, 0)
+        self.assertEqual(ctx.exception.kind, "invalid")
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.wait_change(interval=-0.1)
+        self.assertEqual(ctx.exception.kind, "invalid")
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.wait_change(threshold=2.0)
+        self.assertEqual(ctx.exception.kind, "invalid")
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.screenshot(timeout=float("inf"))
+        self.assertEqual(ctx.exception.kind, "invalid")
+
+    def test_wait_propagates_capture_hardware_error(self):
+        self.capture.current = None
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.wait_change(timeout=1.0, interval=0.01)
+        self.assertEqual(ctx.exception.kind, "hardware")
+
     def test_info(self):
         info = self.mediator.info()
         self.assertTrue(info["usb_ready"])

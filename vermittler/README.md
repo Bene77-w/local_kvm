@@ -10,13 +10,13 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
 
 - **CLI** (`crashcart_mediator/cli.py`) sendet eine JSON-Anfrage über einen
   Unix-Socket an den Daemon und startet ihn bei Bedarf automatisch. Jede
-  Antwort ist ein JSON-Objekt; Exit-Codes: `0` Erfolg, `2` ungültige
-  Eingabe, `3` Timeout, `4` Hardware-/Capture-/Gerätefehler, `5` anderer
-  steuernder Agent aktiv, `1` interner Fehler.
+  Antwort ist ein JSON-Objekt (auch bei Syntaxfehlern); Exit-Codes: `0`
+  Erfolg, `1` interner Fehler, `2` ungültige Eingabe, `3` Timeout, `4`
+  Hardware-/Capture-/Gerätefehler, `5` anderer steuernder Agent aktiv.
 - **Daemon** (`crashcart_mediator/daemon.py`) verarbeitet Anfragen
-  nacheinander (Serialisierung), hält eine Steuerungs-Lease für höchstens
-  einen aktiven Agenten und gibt bei Fehlern sowie beim Beenden alle Tasten
-  und Maustasten frei.
+  nacheinander (Serialisierung), hält eine Steuerungs-Lease (300 s ohne
+  Aktivität) für höchstens einen aktiven Agenten und gibt bei Fehlern sowie
+  beim Beenden alle Tasten und Maustasten frei.
 - **Capture** (`crashcart_mediator/capture.py`) startet `ustreamer`
   (`--format=MJPEG --resolution=1920x1080 --desired-fps=30`) auf
   `127.0.0.1:8080` und holt Snapshots per HTTP. Platzhalter-Frames

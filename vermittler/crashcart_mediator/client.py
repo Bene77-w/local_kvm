@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import subprocess
@@ -16,6 +17,10 @@ SOCKET_NAME = "mediator.sock"
 LOG_NAME = "daemon.log"
 LOCK_NAME = "daemon.lock"
 DEFAULT_CONTROLLER = "default"
+
+
+class _ConnectFailed(Exception):
+    pass
 
 
 def default_state_dir() -> Path:
@@ -44,40 +49,64 @@ def _log_tail(log_path: Path, max_bytes: int = 1000) -> str:
 
 
 def spawn_daemon(state_dir: Path) -> subprocess.Popen[bytes]:
-    state_dir.mkdir(parents=True, exist_ok=True)
     log_path = state_dir / LOG_NAME
-    log_file = open(log_path, "ab", buffering=0)
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        log_file = open(log_path, "ab", buffering=0)
+    except OSError as exc:
+        raise MediatorError(f"Daemon-Log nicht beschreibbar: {exc}", "hardware") from exc
     env = os.environ.copy()
     package_parent = str(Path(__file__).resolve().parent.parent)
     env["PYTHONPATH"] = package_parent + (
         os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
     )
-    process = subprocess.Popen(
-        [sys.executable, "-m", "crashcart_mediator", "serve", "--state-dir", str(state_dir)],
-        stdin=subprocess.DEVNULL,
-        stdout=log_file,
-        stderr=log_file,
-        start_new_session=True,
-        env=env,
-    )
-    log_file.close()
-    return process
+    try:
+        return subprocess.Popen(
+            [sys.executable, "-m", "crashcart_mediator", "serve", "--state-dir", str(state_dir)],
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=log_file,
+            start_new_session=True,
+            env=env,
+        )
+    except OSError as exc:
+        raise MediatorError(f"Daemon-Start fehlgeschlagen: {exc}", "hardware") from exc
+    finally:
+        log_file.close()
 
 
 def _exchange_once(sock_path: Path, payload: dict, timeout: float) -> dict:
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(timeout)
-        sock.connect(str(sock_path))
-        sock.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-        chunks = bytearray()
-        while True:
-            data = sock.recv(4096)
-            if not data:
-                break
-            chunks.extend(data)
-            if b"\n" in data:
-                break
+    try:
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise MediatorError("Timeout muss eine positive, endliche Zahl sein", "invalid")
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    except OverflowError as exc:
+        raise MediatorError(f"ungültiger Timeout: {exc}", "invalid") from exc
+    try:
+        try:
+            sock.settimeout(timeout)
+            sock.connect(str(sock_path))
+        except OverflowError as exc:
+            raise MediatorError(f"ungültiger Timeout: {exc}", "invalid") from exc
+        except (FileNotFoundError, ConnectionRefusedError, OSError) as exc:
+            raise _ConnectFailed(exc) from exc
+        try:
+            sock.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+            chunks = bytearray()
+            while True:
+                data = sock.recv(4096)
+                if not data:
+                    break
+                chunks.extend(data)
+                if b"\n" in data:
+                    break
+        except socket.timeout as exc:
+            raise MediatorError("Timeout beim Warten auf den Vermittler", "timeout") from exc
+        except OSError as exc:
+            raise MediatorError(f"Verbindungsfehler zum Vermittler: {exc}", "hardware") from exc
         line = bytes(chunks).split(b"\n", 1)[0]
+    finally:
+        sock.close()
     try:
         response = json.loads(line.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -92,10 +121,14 @@ def send_request(
     params: dict | None = None,
     controller: str | None = None,
     state_dir: str | Path | None = None,
-    timeout: float = 60.0,
+    timeout: float = 120.0,
     auto_start: bool = True,
     startup_timeout: float = 12.0,
 ) -> dict:
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise MediatorError("Timeout muss eine positive, endliche Zahl sein", "invalid")
+    if not math.isfinite(startup_timeout) or startup_timeout <= 0:
+        raise MediatorError("startup_timeout muss positiv und endlich sein", "invalid")
     directory = resolve_state_dir(str(state_dir) if state_dir else None)
     sock_path = socket_path(directory)
     payload = {
@@ -109,17 +142,19 @@ def send_request(
         try:
             response = _exchange_once(sock_path, payload, timeout)
             break
-        except (FileNotFoundError, ConnectionRefusedError, socket.timeout, OSError) as exc:
+        except _ConnectFailed as exc:
             if not auto_start:
                 raise MediatorError(f"Vermittler-Daemon läuft nicht: {exc}", "hardware") from exc
             if process is None:
                 process = spawn_daemon(directory)
-            if process.poll() is not None:
+            exit_code = process.poll()
+            if exit_code is not None:
                 tail = _log_tail(directory / LOG_NAME)
-                raise MediatorError(
-                    f"Vermittler-Daemon-Start fehlgeschlagen (Exit {process.returncode}): {tail}",
-                    "hardware",
-                )
+                if "läuft bereits" not in tail:
+                    raise MediatorError(
+                        f"Vermittler-Daemon-Start fehlgeschlagen (Exit {exit_code}): {tail}",
+                        "hardware",
+                    )
             if time.monotonic() >= deadline:
                 tail = _log_tail(directory / LOG_NAME)
                 raise MediatorError(

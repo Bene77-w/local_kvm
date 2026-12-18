@@ -46,6 +46,12 @@ class KeySpecTests(unittest.TestCase):
         self.assertEqual(parse_key_spec("F2"), (0, [0x3B]))
         self.assertEqual(parse_key_spec("enter"), (0, [0x28]))
         self.assertEqual(parse_key_spec("ctrl+c"), (MOD_LCTRL, [0x06]))
+        self.assertEqual(parse_key_spec("A"), (MOD_LSHIFT, [0x04]))
+
+    def test_plus_and_shifted_symbols(self):
+        self.assertEqual(parse_key_spec("plus"), (MOD_LSHIFT, [0x2E]))
+        self.assertEqual(parse_key_spec("ctrl++"), (MOD_LCTRL | MOD_LSHIFT, [0x2E]))
+        self.assertEqual(parse_key_spec("?"), (MOD_LSHIFT, [0x38]))
 
     def test_invalid(self):
         with self.assertRaises(ValueError):
