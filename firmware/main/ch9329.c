@@ -352,13 +352,20 @@ void ch9329_rx_init(ch9329_rx_t *rx) {
 }
 
 bool ch9329_rx_push(ch9329_rx_t *rx, uint8_t byte) {
+    /* Synchronise on the header: bytes before 57 AB are line noise. */
+    if (rx->len == 0 && byte != CH9329_HEAD_0) {
+        return false;
+    }
+    if (rx->len == 1 && byte != CH9329_HEAD_1) {
+        rx->len = byte == CH9329_HEAD_0 ? 1u : 0u;
+        return false;
+    }
     if (rx->len >= sizeof(rx->buf)) {
         rx->overflow = true;
         return false;
     }
     rx->buf[rx->len++] = byte;
-    if (rx->len < 5 || rx->buf[0] != CH9329_HEAD_0 || rx->buf[1] != CH9329_HEAD_1 ||
-        rx->buf[4] > CH9329_MAX_DATA) {
+    if (rx->len < 5 || rx->buf[4] > CH9329_MAX_DATA) {
         return false;
     }
     return rx->len == 6u + (size_t)rx->buf[4];

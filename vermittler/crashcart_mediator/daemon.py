@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .capture import UstreamerCapture
 from .errors import MediatorError
-from .mediator import Mediator
+from .mediator import Mediator, never_cancelled
 from .preview import PreviewProcess
 from .serial_port import open_serial_client
 
@@ -106,6 +106,10 @@ class MediatorDaemon:
             self.mediator.release_all(raise_on_error=False)
             self._stop_requested = True
             return {"stopped": True}
+        if action == "release":
+            # Not-Freigabe: immer erlaubt, ohne Kennung und ohne die Lease zu übernehmen.
+            self._validate_action_params(action, params)
+            return self._dispatch(action, params)
         if action == "release_controller":
             if self.active_controller == controller:
                 self.active_controller = None
@@ -216,7 +220,7 @@ class MediatorDaemon:
                         except Exception as exc:  # noqa: BLE001 - interne Fehler sauber melden
                             response = {"ok": False, "error": f"interner Fehler: {exc}", "kind": "internal"}
                         finally:
-                            self.mediator.is_cancelled = _never_cancelled
+                            self.mediator.is_cancelled = never_cancelled
                         connection.sendall(
                             (json.dumps(response, ensure_ascii=False) + "\n").encode("utf-8")
                         )
@@ -231,10 +235,6 @@ class MediatorDaemon:
         finally:
             server.close()
             self._cleanup()
-
-
-def _never_cancelled() -> bool:
-    return False
 
 
 def _client_disconnected(connection: socket.socket) -> bool:

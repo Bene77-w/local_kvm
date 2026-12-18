@@ -68,7 +68,7 @@ def _integer(value: object, name: str, *, minimum: int | None = None,
     return value
 
 
-def _never_cancelled() -> bool:
+def never_cancelled() -> bool:
     return False
 
 
@@ -98,7 +98,7 @@ class Mediator:
         self._screenshot: DeliveredScreenshot | None = None
         self._wait_baseline: Image.Image | None = None
         # Vom Daemon je Anfrage gesetzt: True, sobald der Client die Verbindung schließt.
-        self.is_cancelled: Callable[[], bool] = _never_cancelled
+        self.is_cancelled: Callable[[], bool] = never_cancelled
         self._abs_x = 2048
         self._abs_y = 2048
         self._screenshot_counter = 0

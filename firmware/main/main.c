@@ -48,9 +48,11 @@ static void send_response(const ch9329_outcome_t *outcome) {
     uart_wait_tx_done(UART_PORT, pdMS_TO_TICKS(UART_TX_TIMEOUT_MS));
 }
 
-static void process_frame(const uint8_t *frame, size_t len,
+/* Returns true if the frame's HID reports reached the target. */
+static bool process_frame(const uint8_t *frame, size_t len,
                           ch9329_state_t *state,
                           int64_t *last_valid_frame_us) {
+    bool reports_sent = false;
     ch9329_state_t next_state = *state;
     ch9329_outcome_t outcome;
     ch9329_process(&next_state, frame, len, &outcome);
@@ -61,6 +63,7 @@ static void process_frame(const uint8_t *frame, size_t len,
     if (reports_pending(&outcome.reports)) {
         if (hid_tinyusb_send_reports(&outcome.reports)) {
             *state = next_state;
+            reports_sent = true;
         } else {
             outcome.response_len = ch9329_encode_error_response(
                 outcome.response, outcome.request_cmd,
@@ -70,6 +73,7 @@ static void process_frame(const uint8_t *frame, size_t len,
         *state = next_state;
     }
     send_response(&outcome);
+    return reports_sent;
 }
 
 static void send_overflow_error(const ch9329_rx_t *rx) {
@@ -132,14 +136,18 @@ void app_main(void) {
                                    pdMS_TO_TICKS(FRAME_GAP_MS));
         if (read > 0) {
             if (ch9329_rx_push(&rx, byte)) {
-                process_frame(rx.buf, rx.len, &state, &last_valid_frame_us);
+                /* Reports carry the full state; once one reached the target,
+                 * a pending neutral report would only undo the fresh press. */
+                if (process_frame(rx.buf, rx.len, &state, &last_valid_frame_us)) {
+                    neutral_reports_pending = false;
+                }
                 ch9329_rx_init(&rx);
             }
         } else if (rx.len > 0) {
             if (rx.overflow) {
                 send_overflow_error(&rx);
-            } else {
-                process_frame(rx.buf, rx.len, &state, &last_valid_frame_us);
+            } else if (process_frame(rx.buf, rx.len, &state, &last_valid_frame_us)) {
+                neutral_reports_pending = false;
             }
             ch9329_rx_init(&rx);
         }

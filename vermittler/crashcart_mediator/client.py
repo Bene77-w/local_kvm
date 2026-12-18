@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from .errors import MediatorError
+from .errors import EXIT_CODES, MediatorError
 
 SOCKET_NAME = "mediator.sock"
 LOG_NAME = "daemon.log"
@@ -145,6 +145,12 @@ def ensure_daemon(state_dir: Path, startup_timeout: float) -> None:
         deadline = time.monotonic() + startup_timeout
         while not _reachable(sock_path):
             exit_code = process.poll()
+            if exit_code == EXIT_CODES["busy"] and time.monotonic() < deadline:
+                # Ein anderer Daemon hält noch den Lock (startet gerade oder
+                # räumt nach `stop` auf): kurz warten und erneut starten.
+                time.sleep(0.1)
+                process = spawn_daemon(state_dir)
+                continue
             if exit_code is not None:
                 raise MediatorError(
                     f"Vermittler-Daemon-Start fehlgeschlagen (Exit {exit_code}): "

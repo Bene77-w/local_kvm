@@ -113,6 +113,17 @@ class ClientFakeComTests(unittest.TestCase):
         port.inject_line_noise(encode_frame(CMD_KB_GENERAL | 0x80, b"\x00"))
         self.assertEqual(client.get_info().version, 0x31)
 
+    def test_stale_answer_of_same_command_does_not_confirm_next_request(self):
+        # Eine verspätete Bestätigung eines früheren Tastaturbefehls darf die
+        # E6-Antwort auf die Freigabe nicht verdecken.
+        port = FakeCh9329ComPort()
+        client = Ch9329Client(port, timeout=0.2)
+        port.inject_stale_input(encode_frame(CMD_KB_GENERAL | 0x80, b"\x00"))
+        port.e6_when = lambda cmd, payload: cmd == CMD_KB_GENERAL
+        with self.assertRaises(Ch9329StatusError) as ctx:
+            client.keyboard(0, [])
+        self.assertEqual(ctx.exception.status, 0xE6)
+
     def test_client_skips_frame_with_bad_checksum(self):
         port = FakeCh9329ComPort()
         client = Ch9329Client(port, timeout=0.2)

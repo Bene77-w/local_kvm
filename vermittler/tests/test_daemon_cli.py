@@ -13,7 +13,7 @@ from unittest import mock
 from crashcart_mediator import cli
 from crashcart_mediator.client import send_request, socket_path
 from crashcart_mediator.daemon import MediatorDaemon
-from crashcart_mediator.errors import MediatorError
+from crashcart_mediator.errors import EXIT_CODES, MediatorError
 from tests.helpers import fixture_image, make_daemon_mediator
 
 
@@ -198,6 +198,30 @@ class ClientAutoStartTests(unittest.TestCase):
                 for process in spawned:
                     process.thread.join(timeout=3.0)
 
+    def test_start_waits_while_previous_daemon_still_holds_lock(self):
+        # Direkt nach `stop` hat der alte Daemon den Socket schon geschlossen,
+        # räumt aber noch auf und hält den Lock: der neue Start endet mit busy.
+        with tempfile.TemporaryDirectory() as tmp:
+            class _LockBusyProcess:
+                def poll(self):
+                    return EXIT_CODES["busy"]
+
+            spawned: list[object] = []
+
+            def spawn(directory):
+                process = _LockBusyProcess() if not spawned else _InProcessDaemon(str(directory))
+                spawned.append(process)
+                return process
+
+            with mock.patch("crashcart_mediator.client.spawn_daemon", side_effect=spawn):
+                result = send_request("info", {}, state_dir=tmp, timeout=5.0, startup_timeout=3.0)
+            try:
+                self.assertIn("usb_ready", result)
+                self.assertEqual(len(spawned), 2)
+            finally:
+                send_request("stop", {}, state_dir=tmp, auto_start=False, timeout=5.0)
+                spawned[-1].thread.join(timeout=3.0)
+
     def test_failed_daemon_start_reports_its_log(self):
         with tempfile.TemporaryDirectory() as tmp:
             class _ExitedProcess:
@@ -228,6 +252,21 @@ class DaemonControllerAndSerializationTests(unittest.TestCase):
             self.assertEqual(ctx.exception.kind, "invalid")
             self.assertIn("CRASHCART_CONTROLLER", str(ctx.exception))
             self.assertEqual(port.keyboard_reports, [])
+
+    def test_emergency_release_works_without_identity_and_keeps_lease(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mediator, port, _ = make_daemon_mediator(tmp, [fixture_image("desktop_valid.png")])
+            daemon = MediatorDaemon(mediator, tmp)
+            daemon.handle_request(
+                {"action": "key", "params": {"spec": "a", "hold": 0}, "controller": "a"}
+            )
+            reports_before = len(port.keyboard_reports)
+            # Freigeben darf jeder, auch ohne Kennung (z. B. ein Mensch nach
+            # einem Fehler); die Steuerung bleibt beim aktiven Agenten.
+            daemon.handle_request({"action": "release", "params": {}})
+            self.assertGreater(len(port.keyboard_reports), reports_before)
+            self.assertEqual(port.keyboard_reports[-1][0], 0)
+            self.assertEqual(daemon.active_controller, "a")
 
     def test_invalid_command_does_not_claim_lease(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -15,9 +15,13 @@ Hardware-/Capture-/Gerätefehler, `5` anderer steuernder Agent aktiv, `6`
 Screenshot veraltet (`stale`), `7` abgebrochen (`cancelled`), `130` per
 Strg+C abgebrochen.
 
-Vor der ersten Eingabe `export CRASHCART_CONTROLLER=<eindeutige Kennung>`
-setzen (z. B. Thread-Name). Ohne Kennung lehnt der Vermittler jede Eingabe
-mit Exit-Code 2 ab; `screenshot`, `wait` und `info` gehen auch ohne.
+Jede Eingabe braucht eine eindeutige Agentenkennung (z. B. Thread-Name),
+entweder per `--controller <kennung>` oder als Umgebungsvariable
+`CRASHCART_CONTROLLER`. Behält deine Shell Umgebungsvariablen nicht
+zwischen Aufrufen, gib sie bei jedem Aufruf mit
+(`CRASHCART_CONTROLLER=<kennung> crashcart key Return`). Ohne Kennung lehnt
+der Vermittler Eingaben mit Exit-Code 2 ab; `screenshot`, `wait`, `info`
+und die Not-Freigabe `release` gehen auch ohne.
 
 Fehlt dir eine Funktion, schreibe keine eigenen Skripte gegen den seriellen
 Port oder `ustreamer` und beende den Vermittler nicht (`crashcart stop`
@@ -44,7 +48,8 @@ Screenshots; ein Klick auf Pixel `(x, y)` trifft dieselbe Stelle am Ziel.
 Vor jedem Koordinatenbefehl prüft der Vermittler, ob der Bildschirm noch so
 aussieht wie dieser Screenshot. Hat er sich geändert (anderes Fenster,
 Bildschirmschoner, Auflösungswechsel), bricht der Befehl mit Exit-Code 6
-ab, ohne die Maus zu bewegen: dann neuen `screenshot` holen und die
+ab, ohne die Maus zu bewegen (bei schwarzem Bild ohne Signal mit
+Exit-Code 3): dann neuen `screenshot` holen und die
 Koordinate neu bestimmen, nie dieselbe Koordinate wiederholen.
 
 ## Befehle

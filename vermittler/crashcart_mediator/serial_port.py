@@ -32,6 +32,7 @@ DEFAULT_TIMEOUT = 0.6
 class SerialTransport(Protocol):
     def write(self, data: bytes) -> None: ...
     def read(self, size: int) -> bytes: ...
+    def discard_input(self) -> None: ...
     def close(self) -> None: ...
 
 
@@ -77,6 +78,9 @@ class PyserialTransport:
 
     def read(self, size: int) -> bytes:
         return self._serial.read(size)
+
+    def discard_input(self) -> None:
+        self._serial.reset_input_buffer()
 
     def close(self) -> None:
         self._serial.close()
@@ -124,6 +128,9 @@ class Ch9329Client:
     def exchange(self, cmd: int, data: bytes = b"", timeout: float | None = None) -> bytes:
         wait = self.timeout if timeout is None else timeout
         try:
+            # Was vor dem Befehl im Puffer liegt, gehört zu keinem offenen Befehl;
+            # eine späte Antwort mit gleichem cmd würde sonst als Bestätigung gelten.
+            self.transport.discard_input()
             self.transport.write(encode_frame(cmd, data))
             raw = self._read_response(cmd, time.monotonic() + wait)
             return response_data(raw, cmd)

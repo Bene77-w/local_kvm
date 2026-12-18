@@ -47,8 +47,9 @@ ist das CH9329-Protokoll (siehe Spec #7).
   `CMD | 0x80` (Erfolg) bzw. `CMD | 0xC0` (Fehler), `LEN = 01` und ein
   Statusbyte.
 - Ein Frame endet, sobald die im Längenbyte angegebene Länge erreicht ist;
-  direkt aufeinanderfolgende Frames werden so einzeln verarbeitet. Alles
-  andere (Müll, abgeschnittene Frames) endet nach 3 ms ohne weiteres Byte.
+  direkt aufeinanderfolgende Frames werden so einzeln verarbeitet. Bytes vor
+  dem Header `57 AB` gelten als Störung und werden ohne Antwort verworfen;
+  abgeschnittene Frames enden nach 3 ms ohne weiteres Byte.
 - **Freigabe-Watchdog:** Sind Tasten oder Maustasten gedrückt und kommt
   2 s lang kein gültiges Frame, sendet die Firmware leere Reports an alle
   drei Interfaces. Ein gültiger Frame setzt den Timer zurück; der Host

@@ -74,9 +74,10 @@ void ch9329_state_init(ch9329_state_t *state);
 
 void ch9329_rx_init(ch9329_rx_t *rx);
 /*
- * Appends one byte. Returns true once buf holds a frame whose length field is
- * satisfied, so frames sent back to back are processed one by one. Anything
- * else (garbage, truncated frames, overflow) is finished by the idle gap.
+ * Appends one byte. Bytes before the header 57 AB are dropped as line noise.
+ * Returns true once buf holds a frame whose length field is satisfied, so
+ * frames sent back to back are processed one by one. Truncated frames and
+ * overflow are finished by the idle gap.
  */
 bool ch9329_rx_push(ch9329_rx_t *rx, uint8_t byte);
 

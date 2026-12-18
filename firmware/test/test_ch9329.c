@@ -369,16 +369,71 @@ static int test_back_to_back_frames_are_split_by_length(void) {
     return 0;
 }
 
-static int test_garbage_waits_for_idle_gap(void) {
-    /* Bytes without a frame header never complete by length; the idle gap ends them. */
-    const uint8_t garbage[] = {0x00, 0x13, 0x57, 0x00};
+static int test_noise_before_header_is_dropped(void) {
+    /* Line noise in front of a frame must not swallow the frame itself. */
+    const uint8_t burst[] = {0x00, 0x13, 0x57, 0x57, 0xAB, 0x00, 0x01, 0x00, 0x03};
+    ch9329_state_t state;
+    ch9329_state_init(&state);
     ch9329_rx_t rx;
     ch9329_rx_init(&rx);
-    for (size_t i = 0; i < sizeof(garbage); i++) {
-        CHECK(!ch9329_rx_push(&rx, garbage[i]));
+    size_t answers = 0;
+    for (size_t i = 0; i < sizeof(burst); i++) {
+        if (ch9329_rx_push(&rx, burst[i])) {
+            ch9329_outcome_t outcome;
+            ch9329_process(&state, rx.buf, rx.len, &outcome);
+            CHECK(outcome.response[3] == 0x81);
+            answers++;
+            ch9329_rx_init(&rx);
+        }
     }
-    CHECK(rx.len == sizeof(garbage));
+    CHECK(answers == 1);
+    CHECK(rx.len == 0);
+    return 0;
+}
+
+static int test_noise_alone_is_dropped(void) {
+    const uint8_t noise[] = {0x00, 0x13, 0x57, 0x00, 0xAB};
+    ch9329_rx_t rx;
+    ch9329_rx_init(&rx);
+    for (size_t i = 0; i < sizeof(noise); i++) {
+        CHECK(!ch9329_rx_push(&rx, noise[i]));
+    }
+    CHECK(rx.len == 0);
+    return 0;
+}
+
+static int test_oversized_length_waits_for_idle_gap_and_flags_overflow(void) {
+    /* A length byte above CH9329_MAX_DATA never completes by length; a stream
+     * longer than the buffer is flagged so the idle gap answers with E5. */
+    const uint8_t head[] = {0x57, 0xAB, 0x00, 0x02, 0xFF};
+    ch9329_rx_t rx;
+    ch9329_rx_init(&rx);
+    for (size_t i = 0; i < sizeof(head); i++) {
+        CHECK(!ch9329_rx_push(&rx, head[i]));
+    }
     CHECK(!rx.overflow);
+    for (size_t i = 0; i < CH9329_RX_BUFFER_SIZE; i++) {
+        CHECK(!ch9329_rx_push(&rx, 0x00));
+    }
+    CHECK(rx.overflow);
+    CHECK(rx.len == CH9329_RX_BUFFER_SIZE);
+    return 0;
+}
+
+static int test_truncated_frame_is_answered_after_idle_gap(void) {
+    const uint8_t truncated[] = {0x57, 0xAB, 0x00, 0x02, 0x08, 0x00};
+    ch9329_state_t state;
+    ch9329_state_init(&state);
+    ch9329_rx_t rx;
+    ch9329_rx_init(&rx);
+    for (size_t i = 0; i < sizeof(truncated); i++) {
+        CHECK(!ch9329_rx_push(&rx, truncated[i]));
+    }
+    /* The main loop hands the incomplete buffer to process after the gap. */
+    ch9329_outcome_t outcome;
+    ch9329_process(&state, rx.buf, rx.len, &outcome);
+    CHECK(outcome.response[3] == 0xC2);
+    CHECK(outcome.response[5] == CH9329_STATUS_ERR_TIMEOUT);
     return 0;
 }
 
@@ -452,7 +507,10 @@ int main(void) {
         {"release all", test_release_all},
         {"scaling", test_scaling},
         {"back-to-back frames are split by length", test_back_to_back_frames_are_split_by_length},
-        {"garbage waits for idle gap", test_garbage_waits_for_idle_gap},
+        {"noise before header is dropped", test_noise_before_header_is_dropped},
+        {"noise alone is dropped", test_noise_alone_is_dropped},
+        {"oversized length flags overflow", test_oversized_length_waits_for_idle_gap_and_flags_overflow},
+        {"truncated frame answered after gap", test_truncated_frame_is_answered_after_idle_gap},
     };
     int failures = 0;
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {

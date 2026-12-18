@@ -38,17 +38,27 @@ class FakeCh9329ComPort:
         self.abs_reports: list[bytes] = []
         self.rel_reports: list[bytes] = []
         self._response = bytearray()
+        self._noise = bytearray()
         self.fail_when: Callable[[int, bytes], bool] | None = None
         self.e6_when: Callable[[int, bytes], bool] | None = None
         self.closed = False
 
     def inject_line_noise(self, data: bytes) -> None:
-        """Legt Bytes in den Empfangspuffer, z. B. Störbytes oder verspätete Antworten."""
+        """Störbytes, die mit der Antwort auf den nächsten Befehl eintreffen."""
+        self._noise.extend(data)
+
+    def inject_stale_input(self, data: bytes) -> None:
+        """Bytes, die schon vor dem nächsten Befehl im Empfangspuffer liegen."""
         self._response.extend(data)
+
+    def discard_input(self) -> None:
+        self._response.clear()
 
     def write(self, data: bytes) -> None:
         raw = bytes(data)
         self.received_frames.append(raw)
+        self._response.extend(self._noise)
+        self._noise.clear()
         frame = parse_frame(raw)
         cmd, payload = frame.cmd, frame.data
         if self.fail_when is not None and self.fail_when(cmd, payload):

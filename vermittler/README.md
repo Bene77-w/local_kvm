@@ -13,7 +13,8 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   Antwort ist ein JSON-Objekt (auch bei Syntaxfehlern); Exit-Codes: `0`
   Erfolg, `1` interner Fehler, `2` ungültige Eingabe, `3` Timeout, `4`
   Hardware-/Capture-/Gerätefehler, `5` anderer steuernder Agent aktiv, `6`
-  Screenshot veraltet (neuen holen), `7` abgebrochen. Gleichzeitige
+  Screenshot veraltet (neuen holen), `7` abgebrochen, `130` Strg+C im
+  Client. Gleichzeitige
   Erstaufrufe starten den Daemon nur einmal.
 - **Not-Aus:** Bricht der Client ab (Strg+C, Timeout), bemerkt der Daemon
   die getrennte Verbindung, beendet die laufende Eingabe und gibt alles frei.
@@ -21,7 +22,8 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   nacheinander (Serialisierung), hält eine Steuerungs-Lease (300 s ohne
   Aktivität) für höchstens einen aktiven Agenten und gibt bei Fehlern sowie
   beim Beenden alle Tasten und Maustasten frei. Eingaben brauchen eine
-  Agentenkennung (`CRASHCART_CONTROLLER`), Lesebefehle nicht. `ustreamer`
+  Agentenkennung (`CRASHCART_CONTROLLER`), Lesebefehle und die
+  Not-Freigabe `release` nicht; `release` übernimmt keine Lease. `ustreamer`
   und Vorschau enden mit dem Daemon, auch wenn er hart beendet wird.
 - **Capture** (`crashcart_mediator/capture.py`) startet `ustreamer`
   (`--format=MJPEG --resolution=1920x1080 --desired-fps=30`) auf
