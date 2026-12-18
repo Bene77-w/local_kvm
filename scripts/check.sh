@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+echo "==> Host-Tests: CH9329-Codec"
+mkdir -p firmware/test/build
+gcc -std=c11 -Wall -Wextra -Werror -pedantic \
+    -Ifirmware/main \
+    firmware/test/test_ch9329.c firmware/main/ch9329.c \
+    -o firmware/test/build/test_ch9329
+./firmware/test/build/test_ch9329
+
+echo "==> Syntaxprüfung: Testwerkzeug"
+python3 -m py_compile firmware/tools/ch9329_send.py
+
+idf_path="${IDF_PATH:-$HOME/esp/esp-idf}"
+if [ -f "$idf_path/export.sh" ]; then
+    echo "==> ESP-IDF-Build: Firmware"
+    # shellcheck disable=SC1090
+    source "$idf_path/export.sh" >/dev/null
+    (cd firmware && idf.py build)
+else
+    echo "==> ESP-IDF nicht gefunden ($idf_path); Firmware-Build übersprungen" >&2
+fi

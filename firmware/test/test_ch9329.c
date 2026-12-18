@@ -1,0 +1,334 @@
+#include "ch9329.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(cond)                                                            \
+    do {                                                                       \
+        if (!(cond)) {                                                         \
+            fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__,   \
+                    #cond);                                                    \
+            return 1;                                                          \
+        }                                                                      \
+    } while (0)
+
+static int check_response(const ch9329_outcome_t *outcome, const uint8_t *expected,
+                          size_t expected_len) {
+    CHECK(outcome->response_len == expected_len);
+    CHECK(memcmp(outcome->response, expected, expected_len) == 0);
+    return 0;
+}
+
+static int test_encode_golden_keyboard_frame(void) {
+    const uint8_t data[8] = {0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00};
+    const uint8_t expected[] = {0x57, 0xAB, 0x00, 0x02, 0x08, 0x00, 0x00,
+                                0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10};
+    uint8_t frame[CH9329_MAX_FRAME];
+    size_t len = ch9329_encode_frame(frame, 0x00, CH9329_CMD_KB_GENERAL, data, sizeof(data));
+    CHECK(len == sizeof(expected));
+    CHECK(memcmp(frame, expected, sizeof(expected)) == 0);
+    CHECK(ch9329_checksum(expected, sizeof(expected) - 1) == 0x10);
+    return 0;
+}
+
+static int test_keyboard_golden_frames(void) {
+    const uint8_t press[] = {0x57, 0xAB, 0x00, 0x02, 0x08, 0x00, 0x00,
+                             0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10};
+    const uint8_t release[] = {0x57, 0xAB, 0x00, 0x02, 0x08, 0x00, 0x00,
+                               0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C};
+    const uint8_t ack[] = {0x57, 0xAB, 0x00, 0x82, 0x01, 0x00, 0x85};
+    ch9329_state_t state;
+    ch9329_state_init(&state);
+    state.usb_ready = true;
+
+    ch9329_outcome_t outcome;
+    ch9329_process(&state, press, sizeof(press), &outcome);
+    CHECK(outcome.valid_frame);
+    CHECK(check_response(&outcome, ack, sizeof(ack)) == 0);
+    CHECK(outcome.request_cmd == 0x02);
+    CHECK(outcome.reports.keyboard);
+    CHECK(!outcome.reports.mouse_abs);
+    CHECK(!outcome.reports.mouse_rel);
+    const uint8_t expected_report[8] = {0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00};
+    CHECK(memcmp(outcome.reports.keyboard_report, expected_report, 8) == 0);
+    CHECK(ch9329_any_pressed(&state));
+
+    ch9329_process(&state, release, sizeof(release), &outcome);
+    CHECK(check_response(&outcome, ack, sizeof(ack)) == 0);
+    CHECK(outcome.reports.keyboard);
+    const uint8_t zero_report[8] = {0};
+    CHECK(memcmp(outcome.reports.keyboard_report, zero_report, 8) == 0);
+    CHECK(!ch9329_any_pressed(&state));
+    return 0;
+}
+
+static int test_keyboard_without_target_usb(void) {
+    const uint8_t press[] = {0x57, 0xAB, 0x00, 0x02, 0x08, 0x00, 0x00,
+                             0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10};
+    const uint8_t error_e6[] = {0x57, 0xAB, 0x00, 0xC2, 0x01, 0xE6, 0xAB};
+    ch9329_state_t state;
+    ch9329_state_init(&state);
+
+    ch9329_outcome_t outcome;
+    ch9329_process(&state, press, sizeof(press), &outcome);
+    CHECK(outcome.valid_frame);
+    CHECK(check_response(&outcome, error_e6, sizeof(error_e6)) == 0);
+    CHECK(!outcome.reports.keyboard);
+    CHECK(!ch9329_any_pressed(&state));
+    return 0;
+}
+
+static int test_get_info(void) {
+    const uint8_t request[] = {0x57, 0xAB, 0x00, 0x01, 0x00, 0x03};
+    const uint8_t info_disconnected[] = {0x57, 0xAB, 0x00, 0x81, 0x08, 0x31, 0x00,
+                                         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xBC};
+    const uint8_t info_connected[] = {0x57, 0xAB, 0x00, 0x81, 0x08, 0x31, 0x01,
+                                      0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC2};
+    ch9329_state_t state;
+    ch9329_state_init(&state);
+
+    ch9329_outcome_t outcome;
+    ch9329_process(&state, request, sizeof(request), &outcome);
+    CHECK(check_response(&outcome, info_disconnected, sizeof(info_disconnected)) == 0);
+
+    state.usb_ready = true;
+    state.leds = 0x05;
+    ch9329_process(&state, request, sizeof(request), &outcome);
+    CHECK(check_response(&outcome, info_connected, sizeof(info_connected)) == 0);
+    return 0;
+}
+
+static int test_error_frames(void) {
+    const uint8_t bad_checksum[] = {0x57, 0xAB, 0x00, 0x02, 0x08, 0x00, 0x00,
+                                    0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    const uint8_t err_sum[] = {0x57, 0xAB, 0x00, 0xC2, 0x01, 0xE4, 0xA9};
+    const uint8_t unknown_cmd[] = {0x57, 0xAB, 0x00, 0x77, 0x00, 0x79};
+    const uint8_t err_cmd[] = {0x57, 0xAB, 0x00, 0xF7, 0x01, 0xE3, 0xDD};
+    const uint8_t abs_x_too_large[] = {0x57, 0xAB, 0x00, 0x04, 0x07, 0x02, 0x01,
+                                       0x00, 0x10, 0x00, 0x00, 0x00, 0x20};
+    const uint8_t err_para[] = {0x57, 0xAB, 0x00, 0xC4, 0x01, 0xE5, 0xAC};
+    const uint8_t incomplete[] = {0x57, 0xAB, 0x00, 0x02, 0x08, 0x00, 0x00, 0x04,
+                                  0x00, 0x00, 0x00, 0x00, 0x00};
+    const uint8_t err_timeout[] = {0x57, 0xAB, 0x00, 0xC2, 0x01, 0xE1, 0xA6};
+    const uint8_t bad_header[] = {0x57, 0xAA, 0x00, 0x02, 0x00};
+    const uint8_t err_head[] = {0x57, 0xAB, 0x00, 0xC2, 0x01, 0xE2, 0xA7};
+    ch9329_state_t state;
+    ch9329_state_init(&state);
+
+    ch9329_outcome_t outcome;
+    ch9329_process(&state, bad_checksum, sizeof(bad_checksum), &outcome);
+    CHECK(!outcome.valid_frame);
+    CHECK(check_response(&outcome, err_sum, sizeof(err_sum)) == 0);
+
+    ch9329_process(&state, unknown_cmd, sizeof(unknown_cmd), &outcome);
+    CHECK(outcome.valid_frame);
+    CHECK(check_response(&outcome, err_cmd, sizeof(err_cmd)) == 0);
+
+    ch9329_process(&state, abs_x_too_large, sizeof(abs_x_too_large), &outcome);
+    CHECK(check_response(&outcome, err_para, sizeof(err_para)) == 0);
+
+    ch9329_process(&state, incomplete, sizeof(incomplete), &outcome);
+    CHECK(!outcome.valid_frame);
+    CHECK(check_response(&outcome, err_timeout, sizeof(err_timeout)) == 0);
+
+    ch9329_process(&state, bad_header, sizeof(bad_header), &outcome);
+    CHECK(!outcome.valid_frame);
+    CHECK(check_response(&outcome, err_head, sizeof(err_head)) == 0);
+    return 0;
+}
+
+static int test_absolute_mouse(void) {
+    const uint8_t move[] = {0x57, 0xAB, 0x00, 0x04, 0x07, 0x02, 0x01, 0x40,
+                            0x01, 0x15, 0x02, 0x00, 0x68};
+    const uint8_t corner[] = {0x57, 0xAB, 0x00, 0x04, 0x07, 0x02, 0x00, 0xFF,
+                              0x0F, 0xFF, 0x0F, 0x00, 0x2B};
+    const uint8_t ack[] = {0x57, 0xAB, 0x00, 0x84, 0x01, 0x00, 0x87};
+    ch9329_state_t state;
+    ch9329_state_init(&state);
+    state.usb_ready = true;
+
+    ch9329_outcome_t outcome;
+    ch9329_process(&state, move, sizeof(move), &outcome);
+    CHECK(check_response(&outcome, ack, sizeof(ack)) == 0);
+    CHECK(outcome.reports.mouse_abs);
+    CHECK(!outcome.reports.keyboard);
+    const uint8_t expected_report[7] = {0x01, 0x01, 0x0A, 0xA9, 0x10, 0x00, 0x00};
+    CHECK(memcmp(outcome.reports.mouse_abs_report, expected_report, 7) == 0);
+    CHECK(ch9329_any_pressed(&state));
+
+    ch9329_process(&state, corner, sizeof(corner), &outcome);
+    CHECK(check_response(&outcome, ack, sizeof(ack)) == 0);
+    const uint8_t corner_report[7] = {0x00, 0xFF, 0x7F, 0xFF, 0x7F, 0x00, 0x00};
+    CHECK(memcmp(outcome.reports.mouse_abs_report, corner_report, 7) == 0);
+    CHECK(!ch9329_any_pressed(&state));
+    return 0;
+}
+
+static int test_relative_mouse(void) {
+    const uint8_t move[] = {0x57, 0xAB, 0x00, 0x05, 0x05, 0x01, 0x01, 0x03,
+                            0xFD, 0x00, 0x0E};
+    const uint8_t wheel_frame[] = {0x57, 0xAB, 0x00, 0x05, 0x05, 0x01, 0x00,
+                                   0x05, 0xFB, 0x02, 0x0F};
+    const uint8_t invalid_dx[] = {0x57, 0xAB, 0x00, 0x05, 0x05, 0x01, 0x00,
+                                  0x80, 0x00, 0x00, 0x8D};
+    const uint8_t ack[] = {0x57, 0xAB, 0x00, 0x85, 0x01, 0x00, 0x88};
+    const uint8_t err_para[] = {0x57, 0xAB, 0x00, 0xC5, 0x01, 0xE5, 0xAD};
+    ch9329_state_t state;
+    ch9329_state_init(&state);
+    state.usb_ready = true;
+
+    ch9329_outcome_t outcome;
+    ch9329_process(&state, move, sizeof(move), &outcome);
+    CHECK(check_response(&outcome, ack, sizeof(ack)) == 0);
+    CHECK(outcome.reports.mouse_rel);
+    const uint8_t expected_report[3] = {0x01, 0x03, 0xFD};
+    CHECK(memcmp(outcome.reports.mouse_rel_report, expected_report, 3) == 0);
+    CHECK(ch9329_any_pressed(&state));
+
+    ch9329_process(&state, wheel_frame, sizeof(wheel_frame), &outcome);
+    CHECK(check_response(&outcome, ack, sizeof(ack)) == 0);
+    const uint8_t wheel_report[3] = {0x00, 0x05, 0xFB};
+    CHECK(memcmp(outcome.reports.mouse_rel_report, wheel_report, 3) == 0);
+    CHECK(!ch9329_any_pressed(&state));
+
+    ch9329_process(&state, invalid_dx, sizeof(invalid_dx), &outcome);
+    CHECK(check_response(&outcome, err_para, sizeof(err_para)) == 0);
+    CHECK(!outcome.reports.mouse_rel);
+    return 0;
+}
+
+static int test_media_keys(void) {
+    const uint8_t release4[] = {0x57, 0xAB, 0x00, 0x03, 0x04, 0x02, 0x00, 0x00, 0x00, 0x0B};
+    const uint8_t press4[] = {0x57, 0xAB, 0x00, 0x03, 0x04, 0x02, 0x01, 0x00, 0x00, 0x0C};
+    const uint8_t release2[] = {0x57, 0xAB, 0x00, 0x03, 0x02, 0x01, 0x00, 0x08};
+    const uint8_t invalid[] = {0x57, 0xAB, 0x00, 0x03, 0x02, 0x02, 0x00, 0x09};
+    const uint8_t ack[] = {0x57, 0xAB, 0x00, 0x83, 0x01, 0x00, 0x86};
+    const uint8_t err_operate[] = {0x57, 0xAB, 0x00, 0xC3, 0x01, 0xE6, 0xAC};
+    const uint8_t err_para[] = {0x57, 0xAB, 0x00, 0xC3, 0x01, 0xE5, 0xAB};
+    ch9329_state_t state;
+    ch9329_state_init(&state);
+    state.usb_ready = true;
+
+    ch9329_outcome_t outcome;
+    ch9329_process(&state, release4, sizeof(release4), &outcome);
+    CHECK(check_response(&outcome, ack, sizeof(ack)) == 0);
+    CHECK(!outcome.reports.keyboard && !outcome.reports.mouse_abs && !outcome.reports.mouse_rel);
+
+    ch9329_process(&state, press4, sizeof(press4), &outcome);
+    CHECK(check_response(&outcome, err_operate, sizeof(err_operate)) == 0);
+    CHECK(!outcome.reports.keyboard && !outcome.reports.mouse_abs && !outcome.reports.mouse_rel);
+
+    ch9329_process(&state, release2, sizeof(release2), &outcome);
+    CHECK(check_response(&outcome, ack, sizeof(ack)) == 0);
+
+    ch9329_process(&state, invalid, sizeof(invalid), &outcome);
+    CHECK(check_response(&outcome, err_para, sizeof(err_para)) == 0);
+    return 0;
+}
+
+static int test_para_cfg_and_other_commands(void) {
+    const uint8_t get_para[] = {0x57, 0xAB, 0x00, 0x08, 0x00, 0x0A};
+    const uint8_t set_default[] = {0x57, 0xAB, 0x00, 0x0C, 0x00, 0x0E};
+    const uint8_t ack_default[] = {0x57, 0xAB, 0x00, 0x8C, 0x01, 0x00, 0x8F};
+    const uint8_t get_string_bad_type[] = {0x57, 0xAB, 0x00, 0x0A, 0x01, 0x03, 0x10};
+    ch9329_state_t state;
+    ch9329_state_init(&state);
+
+    ch9329_outcome_t outcome;
+    ch9329_process(&state, get_para, sizeof(get_para), &outcome);
+    CHECK(outcome.response_len == 56);
+    CHECK(outcome.response[3] == 0x88);
+    CHECK(outcome.response[4] == 50);
+    CHECK(outcome.response[5] == 0x80);
+    CHECK(outcome.response[6] == 0x80);
+    CHECK(ch9329_default_para_cfg()[0] == 0x80);
+    CHECK(ch9329_default_para_cfg()[CH9329_PARA_CFG_LEN - 1] == 0x00);
+
+    ch9329_process(&state, set_default, sizeof(set_default), &outcome);
+    CHECK(check_response(&outcome, ack_default, sizeof(ack_default)) == 0);
+
+    ch9329_process(&state, get_string_bad_type, sizeof(get_string_bad_type), &outcome);
+    CHECK(outcome.response[3] == 0xCA);
+    CHECK(outcome.response[4] == 1);
+    CHECK(outcome.response[5] == CH9329_STATUS_ERR_PARA);
+    return 0;
+}
+
+static int test_release_all(void) {
+    const uint8_t press_key[] = {0x57, 0xAB, 0x00, 0x02, 0x08, 0x00, 0x00,
+                                 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10};
+    const uint8_t press_abs[] = {0x57, 0xAB, 0x00, 0x04, 0x07, 0x02, 0x01, 0x40,
+                                 0x01, 0x15, 0x02, 0x00, 0x68};
+    const uint8_t press_rel[] = {0x57, 0xAB, 0x00, 0x05, 0x05, 0x01, 0x01, 0x03,
+                                 0xFD, 0x00, 0x0E};
+    ch9329_state_t state;
+    ch9329_state_init(&state);
+    state.usb_ready = true;
+
+    ch9329_outcome_t outcome;
+    ch9329_process(&state, press_key, sizeof(press_key), &outcome);
+    ch9329_process(&state, press_abs, sizeof(press_abs), &outcome);
+    ch9329_process(&state, press_rel, sizeof(press_rel), &outcome);
+    CHECK(ch9329_any_pressed(&state));
+
+    ch9329_reports_t reports;
+    ch9329_release_all(&state, &reports);
+    CHECK(reports.keyboard && reports.mouse_abs && reports.mouse_rel);
+    const uint8_t zero_keyboard[8] = {0};
+    const uint8_t zero_rel[3] = {0};
+    CHECK(memcmp(reports.keyboard_report, zero_keyboard, 8) == 0);
+    CHECK(memcmp(reports.mouse_rel_report, zero_rel, 3) == 0);
+    CHECK(reports.mouse_abs_report[0] == 0x00);
+    CHECK(reports.mouse_abs_report[5] == 0x00);
+    CHECK(reports.mouse_abs_report[6] == 0x00);
+    CHECK(!ch9329_any_pressed(&state));
+    return 0;
+}
+
+static int test_scaling(void) {
+    CHECK(ch9329_scale_abs(0) == 0);
+    CHECK(ch9329_scale_abs(4095) == 32767);
+    CHECK(ch9329_scale_abs(320) == 2561);
+    CHECK(ch9329_scale_abs(533) == 4265);
+    CHECK(ch9329_scale_abs(2048) == 16388);
+    uint16_t previous = ch9329_scale_abs(0);
+    for (uint16_t i = 1; i <= 4095; i++) {
+        uint16_t current = ch9329_scale_abs(i);
+        CHECK(current >= previous);
+        previous = current;
+    }
+    return 0;
+}
+
+typedef int (*test_fn_t)(void);
+
+int main(void) {
+    const struct {
+        const char *name;
+        test_fn_t fn;
+    } tests[] = {
+        {"encode golden keyboard frame", test_encode_golden_keyboard_frame},
+        {"keyboard golden frames", test_keyboard_golden_frames},
+        {"keyboard without target usb", test_keyboard_without_target_usb},
+        {"get info", test_get_info},
+        {"error frames", test_error_frames},
+        {"absolute mouse", test_absolute_mouse},
+        {"relative mouse", test_relative_mouse},
+        {"media keys", test_media_keys},
+        {"para cfg and other commands", test_para_cfg_and_other_commands},
+        {"release all", test_release_all},
+        {"scaling", test_scaling},
+    };
+    int failures = 0;
+    for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+        int result = tests[i].fn();
+        printf("%s: %s\n", result == 0 ? "PASS" : "FAIL", tests[i].name);
+        failures += result != 0;
+    }
+    if (failures != 0) {
+        fprintf(stderr, "%d test(s) failed\n", failures);
+        return 1;
+    }
+    printf("%zu tests passed\n", sizeof(tests) / sizeof(tests[0]));
+    return 0;
+}

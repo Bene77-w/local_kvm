@@ -1,0 +1,121 @@
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "ch9329.h"
+#include "driver/uart.h"
+#include "esp_err.h"
+#include "esp_task_wdt.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "hid_tinyusb.h"
+
+#define UART_PORT UART_NUM_0
+#define UART_TX_GPIO 43
+#define UART_RX_GPIO 44
+#define UART_BAUD_RATE 9600
+#define UART_RX_BUFFER_SIZE 256
+
+#define FRAME_GAP_MS 3
+#define RX_FRAME_BUFFER_SIZE 128
+#define LINK_WATCHDOG_TIMEOUT_US (2LL * 1000LL * 1000LL)
+#define UART_TX_TIMEOUT_MS 100
+
+static void uart_init(void) {
+    const uart_config_t config = {
+        .baud_rate = UART_BAUD_RATE,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_DEFAULT,
+    };
+    ESP_ERROR_CHECK(uart_param_config(UART_PORT, &config));
+    ESP_ERROR_CHECK(uart_set_pin(UART_PORT, UART_TX_GPIO, UART_RX_GPIO,
+                                 UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+    ESP_ERROR_CHECK(uart_driver_install(UART_PORT, UART_RX_BUFFER_SIZE, 0, 0,
+                                        NULL, 0));
+}
+
+static bool reports_pending(const ch9329_reports_t *reports) {
+    return reports->keyboard || reports->mouse_abs || reports->mouse_rel;
+}
+
+static void send_response(const ch9329_outcome_t *outcome) {
+    if (outcome->response_len == 0) {
+        return;
+    }
+    uart_write_bytes(UART_PORT, outcome->response, outcome->response_len);
+    uart_wait_tx_done(UART_PORT, pdMS_TO_TICKS(UART_TX_TIMEOUT_MS));
+}
+
+void app_main(void) {
+    ch9329_state_t state;
+    ch9329_state_init(&state);
+
+    uart_init();
+    hid_tinyusb_install();
+    ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
+
+    uint8_t frame_buffer[RX_FRAME_BUFFER_SIZE];
+    size_t frame_len = 0;
+    int64_t last_valid_frame_us = esp_timer_get_time();
+
+    while (true) {
+        ESP_ERROR_CHECK(esp_task_wdt_reset());
+
+        state.usb_ready = hid_tinyusb_usb_ready();
+        state.leds = hid_tinyusb_get_leds();
+
+        if (hid_tinyusb_take_reset_event()) {
+            ch9329_state_init(&state);
+            hid_tinyusb_reset_snapshots();
+            state.usb_ready = hid_tinyusb_usb_ready();
+            state.leds = hid_tinyusb_get_leds();
+            last_valid_frame_us = esp_timer_get_time();
+            if (state.usb_ready) {
+                ch9329_reports_t empty_reports;
+                ch9329_release_all(&state, &empty_reports);
+                (void)hid_tinyusb_send_reports(&empty_reports);
+            }
+        }
+
+        uint8_t byte;
+        int read = uart_read_bytes(UART_PORT, &byte, 1,
+                                   pdMS_TO_TICKS(FRAME_GAP_MS));
+        if (read > 0) {
+            if (frame_len < sizeof(frame_buffer)) {
+                frame_buffer[frame_len++] = byte;
+            } else {
+                frame_len = 0;
+            }
+            continue;
+        }
+
+        if (frame_len > 0) {
+            ch9329_outcome_t outcome;
+            ch9329_process(&state, frame_buffer, frame_len, &outcome);
+            frame_len = 0;
+
+            if (outcome.valid_frame) {
+                last_valid_frame_us = esp_timer_get_time();
+            }
+            if (reports_pending(&outcome.reports) &&
+                !hid_tinyusb_send_reports(&outcome.reports)) {
+                outcome.response_len = ch9329_encode_error_response(
+                    outcome.response, outcome.request_cmd,
+                    CH9329_STATUS_ERR_OPERATE);
+            }
+            send_response(&outcome);
+        }
+
+        int64_t now = esp_timer_get_time();
+        if (ch9329_any_pressed(&state) &&
+            (now - last_valid_frame_us) >= LINK_WATCHDOG_TIMEOUT_US) {
+            ch9329_reports_t release_reports;
+            ch9329_release_all(&state, &release_reports);
+            (void)hid_tinyusb_send_reports(&release_reports);
+        }
+    }
+}
