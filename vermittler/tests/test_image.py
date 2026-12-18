@@ -18,6 +18,7 @@ class PlaceholderTests(unittest.TestCase):
     def test_stored_placeholder_frames(self):
         self.assertTrue(is_placeholder(fixture_image("placeholder_black.jpg")))
         self.assertTrue(is_placeholder(fixture_image("placeholder_green.jpg")))
+        self.assertTrue(is_placeholder(fixture_image("placeholder_black_observed.png")))
 
     def test_valid_stored_frames_are_not_placeholders(self):
         for name in ("desktop_valid.png", "dark_valid.png", "green_valid.png"):

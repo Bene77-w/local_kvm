@@ -15,6 +15,10 @@ from .mediator import Mediator
 from .serial_port import open_serial_client
 
 READ_ONLY_ACTIONS = {"screenshot", "wait_change", "wait_stable", "info"}
+ACTION_METHODS = {
+    "type": "type_text",
+    "release": "release_all",
+}
 
 ACTION_PARAMS = {
     "screenshot": ("timeout", "output"),
@@ -82,7 +86,8 @@ class MediatorDaemon:
             raise MediatorError(
                 f"unbekannte Parameter für {action}: {', '.join(sorted(unknown))}", "invalid"
             )
-        method = getattr(self.mediator, action, None)
+        method_name = ACTION_METHODS.get(action, action)
+        method = getattr(self.mediator, method_name, None)
         if method is None:
             raise MediatorError(f"Aktion nicht verfügbar: {action}", "invalid")
         try:

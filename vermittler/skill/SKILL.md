@@ -77,6 +77,10 @@ crashcart layout           # aktuelles Layout abfragen
   wird.
 - Sonderzeichen und Umlaute immer im passenden Layout senden; nicht im
   falschen Layout raten. `y`/`z` sind im DE-Layout vertauscht.
+- `info` liefert den Tastatur-LED-Status (`leds`: Bit 0 Num, Bit 1 Caps,
+  Bit 2 Scroll). Ist CapsLock aktiv, tippt `type` Großbuchstaben; vor dem
+  Tippen mit `crashcart key CapsLock` ausschalten, wenn Kleinbuchstaben
+  gewünscht sind.
 
 ### Maus
 

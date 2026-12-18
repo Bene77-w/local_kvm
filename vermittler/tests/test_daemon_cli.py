@@ -66,6 +66,16 @@ class DaemonSocketTests(unittest.TestCase):
                     state_dir=tmp, auto_start=False, timeout=5.0,
                 )
                 self.assertEqual(result["layout"], "de")
+                typed = send_request(
+                    "type", {"text": "a", "hold": 0}, controller="agent-b",
+                    state_dir=tmp, auto_start=False, timeout=5.0,
+                )
+                self.assertEqual(typed["text"], "a")
+                released_all = send_request(
+                    "release", {}, controller="agent-b",
+                    state_dir=tmp, auto_start=False, timeout=5.0,
+                )
+                self.assertTrue(released_all["released"])
 
                 stopped = send_request(
                     "stop", {}, controller="agent-a",

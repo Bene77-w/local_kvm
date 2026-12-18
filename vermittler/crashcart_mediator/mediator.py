@@ -77,7 +77,7 @@ class Mediator:
         except OSError as exc:
             raise MediatorError(f"COM-Port-Fehler: {exc}", "hardware") from exc
 
-    def release_all(self, raise_on_error: bool = True) -> None:
+    def release_all(self, raise_on_error: bool = True) -> dict:
         errors: list[str] = []
         actions = (
             ("Tastatur", lambda: self._kb(0, [])),
@@ -91,6 +91,7 @@ class Mediator:
                 errors.append(f"{name}: {exc}")
         if errors and raise_on_error:
             raise MediatorError("Freigabe fehlgeschlagen: " + "; ".join(errors), "hardware")
+        return {"released": not errors, "errors": errors}
 
     def _safe_release_all(self) -> None:
         try:

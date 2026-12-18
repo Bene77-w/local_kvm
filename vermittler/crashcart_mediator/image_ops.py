@@ -39,7 +39,10 @@ def is_placeholder(image: Image.Image) -> bool:
     variance = max(0.0, luminance_sq_sum / count - mean * mean)
     stddev = variance ** 0.5
 
-    if dark / count >= 0.99 and mean <= 24 and stddev <= 8:
+    dark_fraction = dark / count
+    if dark_fraction >= 0.95 and mean <= 10:
+        return True
+    if dark_fraction >= 0.99 and mean <= 24 and stddev <= 8:
         return True
     if green / count >= 0.95 and stddev <= 45:
         return True
