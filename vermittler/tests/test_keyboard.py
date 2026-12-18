@@ -1,0 +1,62 @@
+import unittest
+
+from crashcart_mediator.keyboard import char_chords, parse_key_spec, text_chords
+from crashcart_mediator.protocol import MOD_LALT, MOD_LCTRL, MOD_LSHIFT, MOD_RALT
+
+
+class KeyboardLayoutTests(unittest.TestCase):
+    def test_us_layout_examples(self):
+        self.assertEqual(char_chords("us", "a"), ((0, 0x04),))
+        self.assertEqual(char_chords("us", "A"), ((MOD_LSHIFT, 0x04),))
+        self.assertEqual(char_chords("us", "@"), ((MOD_LSHIFT, 0x1F),))
+        self.assertEqual(char_chords("us", "y"), ((0, 0x1C),))
+        self.assertEqual(char_chords("us", "z"), ((0, 0x1D),))
+        self.assertEqual(char_chords("us", "!"), ((MOD_LSHIFT, 0x1E),))
+
+    def test_de_layout_letters_and_specials(self):
+        self.assertEqual(char_chords("de", "y"), ((0, 0x1D),))
+        self.assertEqual(char_chords("de", "z"), ((0, 0x1C),))
+        self.assertEqual(char_chords("de", "ä"), ((0, 0x34),))
+        self.assertEqual(char_chords("de", "ö"), ((0, 0x33),))
+        self.assertEqual(char_chords("de", "ü"), ((0, 0x2F),))
+        self.assertEqual(char_chords("de", "ß"), ((0, 0x2D),))
+        self.assertEqual(char_chords("de", "@"), ((MOD_RALT, 0x14),))
+        self.assertEqual(char_chords("de", "€"), ((MOD_RALT, 0x08),))
+        self.assertEqual(char_chords("de", "|"), ((MOD_RALT, 0x64),))
+        self.assertEqual(char_chords("de", "^"), ((0, 0x35), (0, 0x2C)))
+
+    def test_unsupported_char(self):
+        with self.assertRaises(ValueError):
+            char_chords("us", "ä")
+        with self.assertRaises(ValueError):
+            char_chords("fr", "a")
+
+    def test_text_chords_sequence(self):
+        chords = text_chords("us", "ab")
+        self.assertEqual(chords, [(0, 0x04), (0, 0x05)])
+
+
+class KeySpecTests(unittest.TestCase):
+    def test_combination(self):
+        modifiers, keys = parse_key_spec("ctrl+alt+Delete")
+        self.assertEqual(modifiers, MOD_LCTRL | MOD_LALT)
+        self.assertEqual(keys, [0x4C])
+
+    def test_single_keys(self):
+        self.assertEqual(parse_key_spec("F2"), (0, [0x3B]))
+        self.assertEqual(parse_key_spec("enter"), (0, [0x28]))
+        self.assertEqual(parse_key_spec("ctrl+c"), (MOD_LCTRL, [0x06]))
+
+    def test_invalid(self):
+        with self.assertRaises(ValueError):
+            parse_key_spec("ctrl+")
+        with self.assertRaises(ValueError):
+            parse_key_spec("nichtvorhanden")
+        with self.assertRaises(ValueError):
+            parse_key_spec("a+b+c+d+e+f+g")
+        with self.assertRaises(ValueError):
+            parse_key_spec("a+a")
+
+
+if __name__ == "__main__":
+    unittest.main()

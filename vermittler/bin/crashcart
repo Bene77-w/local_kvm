@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "$bin_dir/../.." && pwd)"
+py="$repo_root/.venv/bin/python"
+if [ ! -x "$py" ]; then
+    py="${PYTHON:-python3}"
+fi
+
+export PYTHONPATH="$bin_dir/..${PYTHONPATH:+:$PYTHONPATH}"
+exec "$py" -m crashcart_mediator "$@"

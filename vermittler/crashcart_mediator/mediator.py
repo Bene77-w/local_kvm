@@ -1,0 +1,474 @@
+"""Kernlogik des Vermittlers: Screenshots, Tastatur, Maus, Warten."""
+
+from __future__ import annotations
+
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from PIL import Image
+
+from .capture import Capture
+from .errors import MediatorError
+from .geometry import (
+    MAX_SCREENSHOT_WIDTH,
+    chunk_relative,
+    screenshot_to_abs,
+)
+from .image_ops import difference_ratio, is_placeholder, save_screenshot, scale_for_agent
+from .keyboard import char_chords, get_layout, parse_key_spec
+from .protocol import Ch9329Error
+from .serial_port import Ch9329Client
+
+BUTTON_BITS = {"left": 0x01, "right": 0x02, "middle": 0x04}
+
+
+class Mediator:
+    def __init__(
+        self,
+        client: Ch9329Client,
+        capture: Capture,
+        state_dir: str | Path,
+        max_screenshot_width: int = MAX_SCREENSHOT_WIDTH,
+    ):
+        self.client = client
+        self.capture = capture
+        self.state_dir = Path(state_dir)
+        self.screenshots_dir = self.state_dir / "screenshots"
+        self.max_screenshot_width = max_screenshot_width
+        self._layout = "us"
+        self._last_image: Image.Image | None = None
+        self._last_size: tuple[int, int] | None = None
+        self._abs_x = 2048
+        self._abs_y = 2048
+        self._screenshot_counter = 0
+
+    # ------------------------------------------------------------------ Fehler/Guard
+
+    @contextmanager
+    def _guard(self):
+        try:
+            yield
+        except BaseException:
+            self._safe_release_all()
+            raise
+
+    def _kb(self, modifiers: int, keys: list[int] | tuple[int, ...]) -> None:
+        try:
+            self.client.keyboard(modifiers, keys)
+        except Ch9329Error as exc:
+            raise MediatorError(f"Tastaturbefehl fehlgeschlagen: {exc}", "hardware") from exc
+        except OSError as exc:
+            raise MediatorError(f"COM-Port-Fehler: {exc}", "hardware") from exc
+
+    def _abs(self, buttons: int, x: int, y: int, wheel: int = 0) -> None:
+        try:
+            self.client.abs_mouse(buttons, x, y, wheel)
+        except Ch9329Error as exc:
+            raise MediatorError(f"Mausbefehl (absolut) fehlgeschlagen: {exc}", "hardware") from exc
+        except OSError as exc:
+            raise MediatorError(f"COM-Port-Fehler: {exc}", "hardware") from exc
+
+    def _rel(self, buttons: int, dx: int, dy: int, wheel: int = 0) -> None:
+        try:
+            self.client.rel_mouse(buttons, dx, dy, wheel)
+        except Ch9329Error as exc:
+            raise MediatorError(f"Mausbefehl (relativ) fehlgeschlagen: {exc}", "hardware") from exc
+        except OSError as exc:
+            raise MediatorError(f"COM-Port-Fehler: {exc}", "hardware") from exc
+
+    def release_all(self, raise_on_error: bool = True) -> None:
+        errors: list[str] = []
+        actions = (
+            ("Tastatur", lambda: self._kb(0, [])),
+            ("relative Maus", lambda: self._rel(0, 0, 0, 0)),
+            ("absolute Maus", lambda: self._abs(0, self._abs_x, self._abs_y, 0)),
+        )
+        for name, action in actions:
+            try:
+                action()
+            except Exception as exc:  # noqa: BLE001 - Freigabe versucht alle Interfaces
+                errors.append(f"{name}: {exc}")
+        if errors and raise_on_error:
+            raise MediatorError("Freigabe fehlgeschlagen: " + "; ".join(errors), "hardware")
+
+    def _safe_release_all(self) -> None:
+        try:
+            self.release_all(raise_on_error=False)
+        except Exception:  # noqa: BLE001 - ursprünglichen Fehler nicht verdecken
+            pass
+
+    # ------------------------------------------------------------------ Bild/Capture
+
+    def _wait_valid_frame(self, timeout: float = 10.0, interval: float = 0.05) -> Image.Image:
+        deadline = time.monotonic() + max(0.0, timeout)
+        last_error: MediatorError | None = None
+        while True:
+            now = time.monotonic()
+            if now >= deadline and last_error is None:
+                # einmal noch versuchen, damit timeout=0 nicht grundlos scheitert
+                pass
+            try:
+                frame = self.capture.fetch(timeout=max(0.2, min(2.0, max(0.2, deadline - now))))
+            except MediatorError as exc:
+                last_error = exc
+                frame = None
+            if frame is not None:
+                if not is_placeholder(frame):
+                    return frame
+                last_error = MediatorError(
+                    "kein gültiges Bildsignal (nur Platzhalter-Frames)", "timeout"
+                )
+            if time.monotonic() >= deadline:
+                assert last_error is not None
+                raise last_error
+            time.sleep(interval)
+
+    def _store_last(self, frame: Image.Image) -> tuple[int, int]:
+        self._last_image = frame.copy()
+        scaled = scale_for_agent(frame, self.max_screenshot_width)
+        self._last_size = (scaled.width, scaled.height)
+        return self._last_size
+
+    def _ensure_size(self) -> tuple[int, int]:
+        if self._last_size is None:
+            frame = self._wait_valid_frame(timeout=5.0)
+            self._store_last(frame)
+        assert self._last_size is not None
+        return self._last_size
+
+    def _to_abs(self, x: float, y: float) -> tuple[int, int]:
+        width, height = self._ensure_size()
+        try:
+            return screenshot_to_abs(x, y, width, height)
+        except ValueError as exc:
+            raise MediatorError(str(exc), "invalid") from exc
+
+    def screenshot(self, timeout: float = 10.0, output: str | None = None) -> dict:
+        frame = self._wait_valid_frame(timeout=timeout)
+        width, height = self._store_last(frame)
+        if output:
+            path = Path(output)
+        else:
+            self._screenshot_counter += 1
+            path = self.screenshots_dir / f"screenshot-{int(time.time() * 1000)}-{self._screenshot_counter}.png"
+        # Nicht Platzhalter: frame ist bereits validiert.
+        save_screenshot(frame, path, self.max_screenshot_width)
+        return {"path": str(path), "width": width, "height": height}
+
+    # ------------------------------------------------------------------ Tastatur
+
+    def layout(self, layout: str | None = None) -> dict:
+        if layout is not None:
+            try:
+                get_layout(layout)
+            except ValueError as exc:
+                raise MediatorError(str(exc), "invalid") from exc
+            self._layout = layout.lower()
+        return {"layout": self._layout}
+
+    def _press_and_release(self, modifiers: int, keys: list[int], hold: float) -> None:
+        self._kb(modifiers, keys)
+        try:
+            if hold > 0:
+                time.sleep(hold)
+        finally:
+            self._kb(0, [])
+
+    def key(self, spec: str, hold: float = 0.08) -> dict:
+        try:
+            modifiers, keys = parse_key_spec(spec)
+        except ValueError as exc:
+            raise MediatorError(str(exc), "invalid") from exc
+        if hold < 0:
+            raise MediatorError("hold darf nicht negativ sein", "invalid")
+        with self._guard():
+            self._press_and_release(modifiers, keys, hold)
+        return {"spec": spec, "modifiers": modifiers, "keys": keys}
+
+    def repeat(
+        self,
+        spec: str,
+        duration: float,
+        interval: float = 0.15,
+        hold: float = 0.05,
+    ) -> dict:
+        try:
+            modifiers, keys = parse_key_spec(spec)
+        except ValueError as exc:
+            raise MediatorError(str(exc), "invalid") from exc
+        if duration <= 0:
+            raise MediatorError("duration muss positiv sein", "invalid")
+        if interval < 0 or hold < 0:
+            raise MediatorError("interval/hold dürfen nicht negativ sein", "invalid")
+        count = 0
+        deadline = time.monotonic() + duration
+        with self._guard():
+            while True:
+                self._press_and_release(modifiers, keys, hold)
+                count += 1
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(interval, remaining))
+        return {"spec": spec, "count": count}
+
+    def type_text(
+        self,
+        text: str,
+        layout: str | None = None,
+        hold: float = 0.04,
+        delay: float = 0.0,
+    ) -> dict:
+        target_layout = self._layout if layout is None else layout.lower()
+        if hold < 0 or delay < 0:
+            raise MediatorError("hold/delay dürfen nicht negativ sein", "invalid")
+        try:
+            chords: list[tuple[int, int]] = []
+            for char in text:
+                chords.extend(char_chords(target_layout, char))
+            get_layout(target_layout)
+        except ValueError as exc:
+            raise MediatorError(str(exc), "invalid") from exc
+        self._layout = target_layout
+        with self._guard():
+            for modifiers, usage in chords:
+                self._press_and_release(modifiers, [usage], hold)
+                if delay > 0:
+                    time.sleep(delay)
+        return {
+            "text": text,
+            "layout": self._layout,
+            "characters": len(text),
+            "reports": len(chords),
+        }
+
+    # ------------------------------------------------------------------ Maus
+
+    def _button_bit(self, button: str) -> int:
+        try:
+            return BUTTON_BITS[button.lower()]
+        except KeyError:
+            raise MediatorError(
+                f"unbekannte Maustaste: {button!r} (erlaubt: left, right, middle)", "invalid"
+            ) from None
+
+    def move(self, x: float, y: float) -> dict:
+        abs_x, abs_y = self._to_abs(x, y)
+        with self._guard():
+            self._abs(0, abs_x, abs_y, 0)
+            self._abs_x, self._abs_y = abs_x, abs_y
+        return {"x": x, "y": y, "abs": [abs_x, abs_y]}
+
+    def _click_abs(self, abs_x: int, abs_y: int, button_bit: int, hold: float) -> None:
+        self._abs(0, abs_x, abs_y, 0)
+        self._abs_x, self._abs_y = abs_x, abs_y
+        self._abs(button_bit, abs_x, abs_y, 0)
+        try:
+            if hold > 0:
+                time.sleep(hold)
+        finally:
+            self._abs(0, abs_x, abs_y, 0)
+
+    def click(self, x: float, y: float, button: str = "left", hold: float = 0.05) -> dict:
+        if hold < 0:
+            raise MediatorError("hold darf nicht negativ sein", "invalid")
+        button_bit = self._button_bit(button)
+        abs_x, abs_y = self._to_abs(x, y)
+        with self._guard():
+            self._click_abs(abs_x, abs_y, button_bit, hold)
+        return {"x": x, "y": y, "button": button.lower(), "abs": [abs_x, abs_y]}
+
+    def double_click(
+        self,
+        x: float,
+        y: float,
+        button: str = "left",
+        hold: float = 0.05,
+        interval: float = 0.08,
+    ) -> dict:
+        if interval < 0:
+            raise MediatorError("interval darf nicht negativ sein", "invalid")
+        self.click(x, y, button=button, hold=hold)
+        time.sleep(interval)
+        self.click(x, y, button=button, hold=hold)
+        return {"x": x, "y": y, "button": button.lower(), "count": 2}
+
+    def right_click(self, x: float, y: float, hold: float = 0.05) -> dict:
+        return self.click(x, y, button="right", hold=hold)
+
+    def scroll(self, amount: int) -> dict:
+        if not isinstance(amount, int):
+            raise MediatorError("amount muss eine ganze Zahl sein", "invalid")
+        if amount == 0:
+            return {"amount": 0, "abs": [self._abs_x, self._abs_y]}
+        remaining = amount
+        with self._guard():
+            while remaining != 0:
+                step = max(-127, min(127, remaining))
+                self._abs(0, self._abs_x, self._abs_y, step)
+                remaining -= step
+        return {"amount": amount, "abs": [self._abs_x, self._abs_y]}
+
+    def rmove(self, dx: int, dy: int) -> dict:
+        if not isinstance(dx, int) or not isinstance(dy, int):
+            raise MediatorError("dx/dy müssen ganze Zahlen sein", "invalid")
+        steps = chunk_relative(dx, dy)
+        with self._guard():
+            for step_x, step_y in steps:
+                self._rel(0, step_x, step_y, 0)
+        return {"dx": dx, "dy": dy, "steps": len(steps)}
+
+    def rclick(self, dx: int, dy: int, button: str = "left", hold: float = 0.05) -> dict:
+        button_bit = self._button_bit(button)
+        if hold < 0:
+            raise MediatorError("hold darf nicht negativ sein", "invalid")
+        steps = chunk_relative(dx, dy)
+        with self._guard():
+            for step_x, step_y in steps:
+                self._rel(0, step_x, step_y, 0)
+            self._rel(button_bit, 0, 0, 0)
+            try:
+                if hold > 0:
+                    time.sleep(hold)
+            finally:
+                self._rel(0, 0, 0, 0)
+        return {"dx": dx, "dy": dy, "button": button.lower(), "steps": len(steps)}
+
+    def drag(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        button: str = "left",
+        duration: float = 0.3,
+    ) -> dict:
+        if duration < 0:
+            raise MediatorError("duration darf nicht negativ sein", "invalid")
+        button_bit = self._button_bit(button)
+        start_x, start_y = self._to_abs(x1, y1)
+        end_x, end_y = self._to_abs(x2, y2)
+        steps = max(2, min(50, int(max(duration, 0.05) / 0.03) + 1))
+        with self._guard():
+            current_x, current_y = start_x, start_y
+            self._abs(0, current_x, current_y, 0)
+            self._abs(button_bit, current_x, current_y, 0)
+            try:
+                for index in range(1, steps + 1):
+                    current_x = round(start_x + (end_x - start_x) * index / steps)
+                    current_y = round(start_y + (end_y - start_y) * index / steps)
+                    self._abs(button_bit, current_x, current_y, 0)
+                    time.sleep(duration / steps)
+            finally:
+                self._abs(0, current_x, current_y, 0)
+                self._abs_x, self._abs_y = current_x, current_y
+        return {
+            "from": [x1, y1],
+            "to": [x2, y2],
+            "button": button.lower(),
+            "abs_from": [start_x, start_y],
+            "abs_to": [end_x, end_y],
+        }
+
+    # ------------------------------------------------------------------ Warten / Info
+
+    def wait_change(
+        self,
+        timeout: float = 30.0,
+        interval: float = 0.1,
+        threshold: float = 0.002,
+    ) -> dict:
+        if timeout <= 0:
+            raise MediatorError("timeout muss positiv sein", "invalid")
+        baseline = self._last_image
+        if baseline is None:
+            baseline = self._wait_valid_frame(timeout=min(timeout, 5.0))
+        start = time.monotonic()
+        deadline = start + timeout
+        while time.monotonic() < deadline:
+            try:
+                frame = self.capture.fetch(timeout=max(0.2, min(2.0, deadline - time.monotonic())))
+            except MediatorError as exc:
+                if time.monotonic() >= deadline:
+                    raise MediatorError(
+                        "Timeout: Bild hat sich nicht geändert", "timeout"
+                    ) from exc
+                time.sleep(interval)
+                continue
+            if is_placeholder(frame):
+                time.sleep(interval)
+                continue
+            ratio = difference_ratio(baseline, frame)
+            if ratio > threshold:
+                width, height = self._store_last(frame)
+                return {
+                    "changed": True,
+                    "difference": ratio,
+                    "width": width,
+                    "height": height,
+                    "elapsed": time.monotonic() - start,
+                }
+            time.sleep(interval)
+        raise MediatorError("Timeout: Bild hat sich nicht geändert", "timeout")
+
+    def wait_stable(
+        self,
+        timeout: float = 30.0,
+        interval: float = 0.1,
+        stable_frames: int = 3,
+        threshold: float = 0.002,
+    ) -> dict:
+        if timeout <= 0:
+            raise MediatorError("timeout muss positiv sein", "invalid")
+        if stable_frames < 2:
+            raise MediatorError("stable_frames muss mindestens 2 sein", "invalid")
+        start = time.monotonic()
+        deadline = start + timeout
+        previous: Image.Image | None = None
+        stable_comparisons = 0
+        while time.monotonic() < deadline:
+            try:
+                frame = self.capture.fetch(timeout=max(0.2, min(2.0, deadline - time.monotonic())))
+            except MediatorError as exc:
+                if time.monotonic() >= deadline:
+                    raise MediatorError("Timeout: Bild wurde nicht stabil", "timeout") from exc
+                time.sleep(interval)
+                continue
+            if is_placeholder(frame):
+                previous = None
+                stable_comparisons = 0
+                time.sleep(interval)
+                continue
+            if previous is not None and difference_ratio(previous, frame) <= threshold:
+                stable_comparisons += 1
+            else:
+                stable_comparisons = 0
+            previous = frame
+            if stable_comparisons >= stable_frames - 1:
+                width, height = self._store_last(frame)
+                return {
+                    "stable": True,
+                    "width": width,
+                    "height": height,
+                    "elapsed": time.monotonic() - start,
+                }
+            time.sleep(interval)
+        raise MediatorError("Timeout: Bild wurde nicht stabil", "timeout")
+
+    def info(self) -> dict:
+        try:
+            info = self.client.get_info()
+        except Ch9329Error as exc:
+            raise MediatorError(f"GET_INFO fehlgeschlagen: {exc}", "hardware") from exc
+        except OSError as exc:
+            raise MediatorError(f"COM-Port-Fehler: {exc}", "hardware") from exc
+        result = info.as_dict()
+        result.update(
+            {
+                "layout": self._layout,
+                "last_screenshot_size": list(self._last_size) if self._last_size else None,
+                "abs_position": [self._abs_x, self._abs_y],
+            }
+        )
+        return result

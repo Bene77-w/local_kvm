@@ -1,0 +1,150 @@
+import tempfile
+import time
+import unittest
+
+from crashcart_mediator.errors import MediatorError
+from crashcart_mediator.protocol import CMD_KB_GENERAL, CMD_MS_ABS, CMD_MS_REL
+from tests.helpers import fixture_image, make_daemon_mediator
+
+
+class MediatorInputTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        desktop = fixture_image("desktop_valid.png")
+        self.mediator, self.port, self.capture = make_daemon_mediator(self.tmp.name, [desktop])
+        self.mediator.screenshot(timeout=1.0)
+        self.port.keyboard_reports.clear()
+        self.port.abs_reports.clear()
+        self.port.rel_reports.clear()
+        self.port.parsed_commands.clear()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_key_combination_and_release(self):
+        result = self.mediator.key("ctrl+alt+Delete", hold=0)
+        self.assertEqual(result["keys"], [0x4C])
+        self.assertEqual(
+            self.port.keyboard_reports,
+            [bytes([0x05, 0, 0x4C, 0, 0, 0, 0, 0]), bytes(8)],
+        )
+
+    def test_key_error_releases_all(self):
+        def fail(cmd, payload):
+            return cmd == CMD_KB_GENERAL and payload != bytes(8)
+
+        self.port.fail_when = fail
+        with self.assertRaises(MediatorError):
+            self.mediator.key("a", hold=0)
+        # Nach dem Fehler müssen Freigabeframes versucht worden sein
+        commands = [cmd for cmd, _ in self.port.parsed_commands]
+        self.assertIn(CMD_KB_GENERAL, commands)
+        self.assertIn(CMD_MS_REL, commands)
+        self.assertEqual(self.port.rel_reports[-1], bytes([0x01, 0, 0, 0, 0]))
+        self.assertEqual(self.port.abs_reports[-1][1] & 0x07, 0)
+
+    def test_repeat_keys(self):
+        result = self.mediator.repeat("F2", duration=0.08, interval=0.01, hold=0)
+        self.assertGreaterEqual(result["count"], 1)
+        self.assertEqual(len(self.port.keyboard_reports), result["count"] * 2)
+        for index in range(0, len(self.port.keyboard_reports), 2):
+            self.assertEqual(self.port.keyboard_reports[index][2], 0x3B)
+            self.assertEqual(self.port.keyboard_reports[index + 1], bytes(8))
+
+    def test_type_text_switches_layout_in_session(self):
+        self.mediator.type_text("yz", layout="us", hold=0)
+        # US: y=0x1C, z=0x1D, dazwischen jeweils Release
+        down_reports = self.port.keyboard_reports[0::2]
+        self.assertEqual([r[2] for r in down_reports], [0x1C, 0x1D])
+
+        self.mediator.type_text("yz", layout="de", hold=0)
+        down_reports = self.port.keyboard_reports[4::2]
+        self.assertEqual([r[2] for r in down_reports], [0x1D, 0x1C])
+
+        self.port.keyboard_reports.clear()
+        self.mediator.type_text("ä@", hold=0)
+        down_reports = self.port.keyboard_reports[0::2]
+        self.assertEqual(down_reports[0][2], 0x34)
+        self.assertEqual(down_reports[1][0:3], bytes([0x40, 0, 0x14]))
+        self.assertEqual(self.mediator.layout(), {"layout": "de"})
+
+    def test_type_unsupported_char_sends_nothing(self):
+        before = len(self.port.keyboard_reports)
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.type_text("aä", layout="us", hold=0)
+        self.assertEqual(ctx.exception.kind, "invalid")
+        self.assertEqual(len(self.port.keyboard_reports), before)
+
+    def test_click_coordinate_conversion(self):
+        result = self.mediator.click(640, 360, hold=0)
+        self.assertEqual(result["abs"], [2049, 2050])
+        self.assertEqual(len(self.port.abs_reports), 3)
+        # move, press left, release
+        self.assertEqual(self.port.abs_reports[0][1], 0x00)
+        self.assertEqual(self.port.abs_reports[1][1], 0x01)
+        self.assertEqual(self.port.abs_reports[2][1], 0x00)
+        x = self.port.abs_reports[1][2] | (self.port.abs_reports[1][3] << 8)
+        y = self.port.abs_reports[1][4] | (self.port.abs_reports[1][5] << 8)
+        self.assertEqual((x, y), (2049, 2050))
+
+    def test_double_and_right_click(self):
+        self.mediator.double_click(10, 20, hold=0, interval=0)
+        self.assertEqual(sum(1 for r in self.port.abs_reports if r[1] == 0x01), 2)
+        self.mediator.right_click(10, 20, hold=0)
+        self.assertEqual(self.port.abs_reports[-2][1], 0x02)
+        self.assertEqual(self.port.abs_reports[-1][1], 0x00)
+
+    def test_scroll_splits_wheel_and_keeps_position(self):
+        self.mediator.move(1279, 719)
+        self.port.abs_reports.clear()
+        result = self.mediator.scroll(200)
+        self.assertEqual(result["abs"], [4095, 4095])
+        self.assertEqual(len(self.port.abs_reports), 2)
+        wheels = []
+        for report in self.port.abs_reports:
+            wheel = report[6]
+            wheels.append(wheel - 256 if wheel > 127 else wheel)
+            self.assertEqual(report[0:2], bytes([0x02, 0x00]))
+        self.assertEqual(wheels, [127, 73])
+        self.port.abs_reports.clear()
+        self.mediator.scroll(-5)
+        wheel = self.port.abs_reports[0][6]
+        self.assertEqual(wheel - 256 if wheel > 127 else wheel, -5)
+
+    def test_relative_move_and_click(self):
+        self.mediator.rmove(300, -130)
+        self.assertEqual(len(self.port.rel_reports), 3)
+        total_x = sum(r[2] - 256 if r[2] > 127 else r[2] for r in self.port.rel_reports)
+        total_y = sum(r[3] - 256 if r[3] > 127 else r[3] for r in self.port.rel_reports)
+        self.assertEqual((total_x, total_y), (300, -130))
+        self.assertEqual(self.port.rel_reports[-1][1], 0)
+
+        self.port.rel_reports.clear()
+        self.mediator.rclick(10, 0, button="right", hold=0)
+        self.assertEqual(len(self.port.rel_reports), 3)
+        self.assertEqual(self.port.rel_reports[-2][1], 0x02)
+        self.assertEqual(self.port.rel_reports[-1][1], 0x00)
+
+    def test_drag_holds_and_releases_button(self):
+        self.mediator.drag(100, 100, 500, 300, duration=0.05)
+        buttons = [r[1] for r in self.port.abs_reports]
+        self.assertEqual(buttons[0], 0x00)
+        self.assertEqual(buttons[1], 0x01)
+        self.assertIn(0x01, buttons[2:-1])
+        self.assertEqual(buttons[-1], 0x00)
+
+    def test_release_command(self):
+        self.mediator.release_all()
+        self.assertEqual(self.port.keyboard_reports[-1], bytes(8))
+        self.assertEqual(self.port.rel_reports[-1], bytes([0x01, 0, 0, 0, 0]))
+        self.assertEqual(self.port.abs_reports[-1][1], 0x00)
+
+    def test_info(self):
+        info = self.mediator.info()
+        self.assertTrue(info["usb_ready"])
+        self.assertEqual(info["layout"], "us")
+        self.assertEqual(info["last_screenshot_size"], [1280, 720])
+
+
+if __name__ == "__main__":
+    unittest.main()

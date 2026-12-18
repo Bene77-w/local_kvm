@@ -6,3 +6,4 @@ firmware/sdkconfig.old
 __pycache__/
 *.pyc
 .pytest_cache/
+.venv/
