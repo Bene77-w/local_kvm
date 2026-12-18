@@ -11,3 +11,19 @@ Das Zielgerät sieht eine Boot-Tastatur, eine relative 3-Byte-Boot-Maus und eine
 ## Scrollen nur über die absolute Maus
 
 Bei `0x05` (relative Maus) wird das Wheel-Byte verworfen; Scrollen läuft über `0x04` (absolute Maus). Ein zusätzlicher absoluter Report fürs Rad würde den Cursor zur zuletzt gemerkten Absolutposition zurückspringen lassen, weil Linux beide Mäuse auf denselben Zeiger abbildet, und bringt im BIOS ohnehin keine Wirkung.
+
+## Nicht ausgeführte Konfigurationsbefehle melden E6
+
+Die Firmware hat feste Einstellungen und beantwortet `0x09` (Parameter schreiben), `0x0B` (USB-String schreiben) und `0x0F` (Reset) mit `E6`, nur `0x0C` (Standardwerte) mit Erfolg. Ein echter CH9329 meldet Erfolg, aber ein Host-Werkzeug darf nicht glauben, eine Einstellung sei übernommen, die nie wirkt.
+
+## Frames enden nach Länge, Bytes vor dem Header werden verworfen
+
+Die Firmware beendet ein Frame, sobald sein Längenbyte erfüllt ist, verwirft Bytes vor `57 AB` ohne Antwort und nutzt die 3-ms-Pause nur noch für abgeschnittene Frames. Reines Pausen-Framing ließ direkt aufeinanderfolgende Frames und Störbyte plus Frame zu einem Fehler verschmelzen; eine Fehlerantwort auf Rauschen nützt keinem Sender. Der Vermittler leert zusätzlich vor jedem Befehl den Empfangspuffer, damit eine verspätete Antwort nicht als Bestätigung des nächsten gleichen Befehls gilt.
+
+## Koordinatenbefehle prüfen den Screenshot auf Aktualität
+
+Vor `move`, `click`, `double-click`, `right-click` und `drag` vergleicht der Vermittler ein frisches Bild mit dem zuletzt ausgelieferten Screenshot (128×72, Schwelle 0,3 % veränderter Felder) und bricht bei Abweichung oder Auflösungswechsel mit `stale` (Exit 6) ab. Ein Klick auf ein inzwischen geöffnetes Menü kann am Ziel irreversibel wirken (Fehlklick auf „Bereitschaft“); dagegen kostet die Prüfung nur einen Snapshot pro Befehl. Nur `screenshot` setzt die Klick-Geometrie, `wait` nicht.
+
+## Eingaben brauchen eine Agentenkennung, die Not-Freigabe nicht
+
+Ohne `--controller`/`CRASHCART_CONTROLLER` lehnt der Daemon Eingaben ab; der frühere Standard `default` ließ zwei Agenten ohne Kennung unbemerkt gleichzeitig steuern. Lesebefehle und `release` bleiben ohne Kennung erlaubt, `release` auch während ein anderer Agent steuert und ohne die Lease zu übernehmen, weil Freigeben nichts auslöst, eine blockierte Freigabe aber Tasten hängen lässt.
