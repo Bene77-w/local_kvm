@@ -15,6 +15,8 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, Mapping, Protocol
 
+from .lifetime import die_with_parent
+
 PREVIEW_DISABLED_VALUES = {"0", "false", "off", "no"}
 DEFAULT_TITLE = "Local KVM – Capture"
 DEFAULT_INTERVAL = 0.1
@@ -97,6 +99,7 @@ class PreviewProcess:
                 stderr=log_file,
                 start_new_session=True,
                 env=child_env,
+                preexec_fn=die_with_parent,
             )
         except OSError as exc:
             try:

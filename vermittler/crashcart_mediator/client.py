@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import math
 import os
@@ -16,7 +17,7 @@ from .errors import MediatorError
 SOCKET_NAME = "mediator.sock"
 LOG_NAME = "daemon.log"
 LOCK_NAME = "daemon.lock"
-DEFAULT_CONTROLLER = "default"
+START_LOCK_NAME = "client-start.lock"
 
 
 class _ConnectFailed(Exception):
@@ -116,6 +117,48 @@ def _exchange_once(sock_path: Path, payload: dict, timeout: float) -> dict:
     return response
 
 
+def _reachable(sock_path: Path) -> bool:
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        probe.connect(str(sock_path))
+    except OSError:
+        return False
+    finally:
+        probe.close()
+    return True
+
+
+def ensure_daemon(state_dir: Path, startup_timeout: float) -> None:
+    """Startet den Daemon höchstens einmal, auch wenn mehrere Erstaufrufe gleichzeitig kommen."""
+    sock_path = socket_path(state_dir)
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        lock_file = open(state_dir / START_LOCK_NAME, "ab")
+    except OSError as exc:
+        raise MediatorError(f"Zustandsverzeichnis nicht beschreibbar: {exc}", "hardware") from exc
+    with lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        # Unter dem Lock erneut prüfen: ein anderer Aufruf hat ihn evtl. gerade gestartet.
+        if _reachable(sock_path):
+            return
+        process = spawn_daemon(state_dir)
+        deadline = time.monotonic() + startup_timeout
+        while not _reachable(sock_path):
+            exit_code = process.poll()
+            if exit_code is not None:
+                raise MediatorError(
+                    f"Vermittler-Daemon-Start fehlgeschlagen (Exit {exit_code}): "
+                    f"{_log_tail(state_dir / LOG_NAME)}",
+                    "hardware",
+                )
+            if time.monotonic() >= deadline:
+                raise MediatorError(
+                    f"Vermittler-Daemon nicht erreichbar; Log: {_log_tail(state_dir / LOG_NAME)}",
+                    "hardware",
+                )
+            time.sleep(0.05)
+
+
 def send_request(
     action: str,
     params: dict | None = None,
@@ -134,33 +177,20 @@ def send_request(
     payload = {
         "action": action,
         "params": params or {},
-        "controller": controller or os.environ.get("CRASHCART_CONTROLLER", DEFAULT_CONTROLLER),
+        "controller": controller or os.environ.get("CRASHCART_CONTROLLER") or None,
     }
-    process: subprocess.Popen[bytes] | None = None
-    deadline = time.monotonic() + startup_timeout
-    while True:
+    try:
+        response = _exchange_once(sock_path, payload, timeout)
+    except _ConnectFailed as exc:
+        if not auto_start:
+            raise MediatorError(f"Vermittler-Daemon läuft nicht: {exc}", "hardware") from exc
+        ensure_daemon(directory, startup_timeout)
         try:
             response = _exchange_once(sock_path, payload, timeout)
-            break
-        except _ConnectFailed as exc:
-            if not auto_start:
-                raise MediatorError(f"Vermittler-Daemon läuft nicht: {exc}", "hardware") from exc
-            if process is None:
-                process = spawn_daemon(directory)
-            exit_code = process.poll()
-            if exit_code is not None:
-                tail = _log_tail(directory / LOG_NAME)
-                if "läuft bereits" not in tail:
-                    raise MediatorError(
-                        f"Vermittler-Daemon-Start fehlgeschlagen (Exit {exit_code}): {tail}",
-                        "hardware",
-                    )
-            if time.monotonic() >= deadline:
-                tail = _log_tail(directory / LOG_NAME)
-                raise MediatorError(
-                    f"Vermittler-Daemon nicht erreichbar: {exc}; Log: {tail}", "hardware"
-                ) from exc
-            time.sleep(0.05)
+        except _ConnectFailed as retry_exc:
+            raise MediatorError(
+                f"Vermittler-Daemon nicht erreichbar: {retry_exc}", "hardware"
+            ) from retry_exc
     if not response.get("ok"):
         raise MediatorError(
             str(response.get("error", "unbekannter Fehler")),

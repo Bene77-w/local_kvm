@@ -13,7 +13,9 @@ from .protocol import (
     CMD_KB_GENERAL,
     CMD_MS_ABS,
     CMD_MS_REL,
+    HEADER,
     Ch9329ProtocolError,
+    checksum,
     Info,
     abs_mouse_payload,
     encode_frame,
@@ -85,31 +87,47 @@ class Ch9329Client:
         self.transport = transport
         self.timeout = timeout
 
-    def _read_frame(self, deadline: float) -> bytes:
-        raw = bytearray()
+    def _read_response(self, request_cmd: int, deadline: float) -> bytes:
+        """Liest bis zur Deadline die Antwort auf request_cmd.
+
+        Störbytes, Frames mit falscher Prüfsumme und verspätete Antworten auf
+        frühere Befehle werden übersprungen, damit ein einzelnes Störbyte den
+        Antworttakt nicht dauerhaft verschiebt.
+        """
+        expected_cmds = {request_cmd | 0x80, request_cmd | 0xC0}
+        buffer = bytearray()
         while time.monotonic() < deadline:
             chunk = self.transport.read(1)
             if not chunk:
                 continue
-            raw.extend(chunk)
-            if len(raw) >= 2 and raw[0] != 0x57:
-                raise Ch9329ProtocolError(f"ungültiger Antwortanfang: {raw[:2].hex(' ')}")
-            if len(raw) >= 2 and raw[1] != 0xAB:
-                raise Ch9329ProtocolError(f"ungültiger Antwortanfang: {raw[:2].hex(' ')}")
-            if len(raw) >= 5 and len(raw) >= 6 + raw[4]:
-                return bytes(raw)
+            buffer.extend(chunk)
+            while True:
+                start = buffer.find(HEADER)
+                if start < 0:
+                    # Ein einzelnes 0x57 am Ende kann der Anfang des Headers sein.
+                    keep = 1 if buffer.endswith(HEADER[:1]) else 0
+                    del buffer[: len(buffer) - keep]
+                    break
+                del buffer[:start]
+                if len(buffer) < 5 or len(buffer) < 6 + buffer[4]:
+                    break
+                total = 6 + buffer[4]
+                frame = bytes(buffer[:total])
+                if checksum(frame[:-1]) != frame[-1]:
+                    del buffer[:1]  # beschädigt: ab dem nächsten Byte neu suchen
+                    continue
+                del buffer[:total]
+                if frame[3] in expected_cmds:
+                    return frame
         raise Ch9329ProtocolError("keine oder unvollständige Antwort auf CH9329-Befehl")
 
     def exchange(self, cmd: int, data: bytes = b"", timeout: float | None = None) -> bytes:
         wait = self.timeout if timeout is None else timeout
         try:
             self.transport.write(encode_frame(cmd, data))
-            deadline = time.monotonic() + wait
-            raw = self._read_frame(deadline)
+            raw = self._read_response(cmd, time.monotonic() + wait)
             return response_data(raw, cmd)
-        except (OSError, Ch9329ProtocolError) as exc:
-            if isinstance(exc, Ch9329ProtocolError):
-                raise
+        except OSError as exc:
             raise Ch9329ProtocolError(f"Serieller Fehler: {exc}") from exc
 
     def get_info(self) -> Info:

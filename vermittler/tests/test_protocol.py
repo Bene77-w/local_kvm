@@ -98,6 +98,30 @@ class ClientFakeComTests(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 0xE6)
 
 
+    def test_client_resyncs_after_stray_byte(self):
+        port = FakeCh9329ComPort()
+        client = Ch9329Client(port, timeout=0.2)
+        port.inject_line_noise(b"\x00")
+        self.assertTrue(client.get_info().usb_ready)
+        # Der Takt bleibt erhalten: die nächste Anfrage liest ihre eigene Antwort.
+        self.assertTrue(client.get_info().usb_ready)
+        client.keyboard(0, [])
+
+    def test_client_skips_late_answer_of_other_command(self):
+        port = FakeCh9329ComPort()
+        client = Ch9329Client(port, timeout=0.2)
+        port.inject_line_noise(encode_frame(CMD_KB_GENERAL | 0x80, b"\x00"))
+        self.assertEqual(client.get_info().version, 0x31)
+
+    def test_client_skips_frame_with_bad_checksum(self):
+        port = FakeCh9329ComPort()
+        client = Ch9329Client(port, timeout=0.2)
+        corrupt = bytearray(encode_frame(CMD_GET_INFO | 0x80, bytes(8)))
+        corrupt[-1] ^= 0xFF
+        port.inject_line_noise(bytes(corrupt))
+        self.assertTrue(client.get_info().usb_ready)
+
+
 class CoordinateTests(unittest.TestCase):
     def test_scale_dimensions(self):
         self.assertEqual(scale_dimensions(1920, 1080), (1280, 720))

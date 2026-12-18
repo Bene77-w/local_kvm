@@ -14,7 +14,8 @@ from typing import Protocol
 
 from PIL import Image
 
-from .errors import MediatorError
+from .errors import MediatorError, NoSignalError
+from .lifetime import die_with_parent
 
 DEFAULT_CAPTURE_DEVICE = "/dev/v4l/by-id/usb-MACROSILICON_USB_Video-video-index0"
 DEFAULT_USTREAMER = "ustreamer"
@@ -76,6 +77,7 @@ class UstreamerCapture:
                 [resolved, *self.command()[1:]],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                preexec_fn=die_with_parent,
             )
         except OSError as exc:
             raise MediatorError(f"ustreamer-Start fehlgeschlagen: {exc}", "hardware") from exc
@@ -91,7 +93,8 @@ class UstreamerCapture:
                     "hardware",
                 )
             try:
-                raw = self._snapshot_bytes(0.5)
+                # Auch ein Offline-Bild zählt: fehlendes HDMI-Signal ist kein Hardwaredefekt.
+                raw, _online = self._snapshot_bytes(0.5)
                 Image.open(io.BytesIO(raw)).verify()
             except Exception as exc:  # noqa: BLE001 - Startphase: Retry bis Timeout
                 if process.poll() is not None:
@@ -126,25 +129,29 @@ class UstreamerCapture:
                 process.kill()
                 process.wait(timeout=1.0)
 
-    def _snapshot_bytes(self, timeout: float) -> bytes:
+    def _snapshot_bytes(self, timeout: float) -> tuple[bytes, bool]:
+        """Liefert JPEG-Daten und ob ustreamer ein echtes Eingangssignal meldet."""
         try:
             with urllib.request.urlopen(self.snapshot_url, timeout=max(0.1, timeout)) as response:
                 headers = response.headers
                 data = response.read()
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             raise MediatorError(f"kein Snapshot von ustreamer: {exc}", "hardware") from exc
-        if headers.get("X-UStreamer-Online") is None:
+        online = headers.get("X-UStreamer-Online")
+        if online is None:
             raise MediatorError(
                 f"Snapshot auf {self.snapshot_url} stammt nicht von ustreamer", "hardware"
             )
         if not data:
             raise MediatorError("ustreamer lieferte leeren Snapshot", "hardware")
-        return data
+        return data, online.strip().lower() == "true"
 
     def fetch(self, timeout: float = 3.0) -> Image.Image:
         if self._process is None or self._process.poll() is not None:
             raise MediatorError("ustreamer läuft nicht", "hardware")
-        raw = self._snapshot_bytes(timeout)
+        raw, online = self._snapshot_bytes(timeout)
+        if not online:
+            raise NoSignalError("ustreamer meldet kein Eingangssignal (offline)")
         try:
             image = Image.open(io.BytesIO(raw)).convert("RGB")
             image.load()

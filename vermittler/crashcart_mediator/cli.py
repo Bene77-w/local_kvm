@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .client import DEFAULT_CONTROLLER, send_request
+from .client import send_request
 from .daemon import run_production_daemon
 from .errors import MediatorError
 
@@ -42,7 +42,7 @@ def _run_request(
     timeout: float = 60.0,
     auto_start: bool = True,
 ) -> int:
-    controller = args.controller or DEFAULT_CONTROLLER
+    controller = args.controller
     state_dir = args.state_dir
     params = params or {}
     socket_timeout = max(120.0, timeout + 60.0)
@@ -69,8 +69,9 @@ def build_parser() -> argparse.ArgumentParser:
     common = JsonArgumentParser(add_help=False)
     common.add_argument(
         "--controller",
-        default=os.environ.get("CRASHCART_CONTROLLER", DEFAULT_CONTROLLER),
-        help="Kennung des steuernden Agenten (Standard: default)",
+        default=os.environ.get("CRASHCART_CONTROLLER") or None,
+        help="Kennung des steuernden Agenten; Pflicht für Eingaben "
+        "(Standard: $CRASHCART_CONTROLLER)",
     )
     common.add_argument(
         "--state-dir",
@@ -268,6 +269,10 @@ def main(argv: list[str] | None = None) -> int:
         return exc.exit_code
     except BrokenPipeError:
         return 1
+    except KeyboardInterrupt:
+        # Der Daemon bemerkt die getrennte Verbindung, bricht ab und gibt alles frei.
+        _emit({"ok": False, "error": "abgebrochen", "kind": "cancelled"})
+        return 130
     except Exception as exc:  # noqa: BLE001 - CLI soll maschinenlesbar bleiben
         _emit({"ok": False, "error": f"interner Fehler: {exc}", "kind": "internal"})
         return 1

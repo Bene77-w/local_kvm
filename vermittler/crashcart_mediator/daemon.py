@@ -5,9 +5,12 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import select
 import signal
 import socket
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from .capture import UstreamerCapture
@@ -59,6 +62,7 @@ class MediatorDaemon:
         self.lease_timeout = lease_timeout
         self.active_controller: str | None = None
         self.last_activity = 0.0
+        self.preview: PreviewProcess | None = None
         self._stop_requested = False
         self._lock_fd: int | None = None
 
@@ -91,8 +95,12 @@ class MediatorDaemon:
     def handle_request(self, request: dict) -> dict:
         action = request.get("action")
         params = request.get("params") or {}
-        controller = request.get("controller") or "default"
-        if not isinstance(action, str) or not isinstance(params, dict) or not isinstance(controller, str):
+        controller = request.get("controller")
+        if (
+            not isinstance(action, str)
+            or not isinstance(params, dict)
+            or not isinstance(controller, (str, type(None)))
+        ):
             raise MediatorError("ungültiges Anfrageformat", "invalid")
         if action == "stop":
             self.mediator.release_all(raise_on_error=False)
@@ -105,6 +113,12 @@ class MediatorDaemon:
             return {"released": False, "active_controller": self.active_controller}
         self._validate_action_params(action, params)
         mutating = self._is_mutating(action, params)
+        if mutating and not controller:
+            raise MediatorError(
+                "Eingaben brauchen eine Agentenkennung: --controller oder "
+                "CRASHCART_CONTROLLER setzen",
+                "invalid",
+            )
         now = time.monotonic()
         if mutating and self.active_controller not in (None, controller):
             if now - self.last_activity < self.lease_timeout:
@@ -141,6 +155,9 @@ class MediatorDaemon:
                 self._lock_fd = None
 
     def _cleanup(self) -> None:
+        # Kinder vor dem Lock beenden: ein Nachfolger soll weder Port noch Vorschau belegt finden.
+        if self.preview is not None:
+            self.preview.stop()
         mediator = self.mediator
         if mediator is not None:
             try:
@@ -165,19 +182,7 @@ class MediatorDaemon:
         if self.socket_path.exists():
             self.socket_path.unlink()
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        old_handlers: dict[int, object] = {}
-
-        def stop_on_signal(_signum, _frame):
-            raise KeyboardInterrupt
-
         try:
-            for signal_number in (signal.SIGTERM, signal.SIGINT):
-                try:
-                    old_handlers[signal_number] = signal.getsignal(signal_number)
-                    signal.signal(signal_number, stop_on_signal)
-                except ValueError:
-                    # Nicht im Hauptthread (z. B. Tests): Signale nicht umlenken.
-                    old_handlers.pop(signal_number, None)
             server.bind(str(self.socket_path))
             os.chmod(self.socket_path, 0o600)
             server.listen(8)
@@ -202,6 +207,7 @@ class MediatorDaemon:
                                 raise ValueError("kein Objekt")
                         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
                             raise MediatorError(f"ungültiges JSON: {exc}", "invalid") from exc
+                        self.mediator.is_cancelled = lambda: _client_disconnected(connection)
                         try:
                             result = self.handle_request(request)
                             response = {"ok": True, "result": result}
@@ -209,6 +215,8 @@ class MediatorDaemon:
                             response = {"ok": False, "error": str(exc), "kind": exc.kind}
                         except Exception as exc:  # noqa: BLE001 - interne Fehler sauber melden
                             response = {"ok": False, "error": f"interner Fehler: {exc}", "kind": "internal"}
+                        finally:
+                            self.mediator.is_cancelled = _never_cancelled
                         connection.sendall(
                             (json.dumps(response, ensure_ascii=False) + "\n").encode("utf-8")
                         )
@@ -221,47 +229,75 @@ class MediatorDaemon:
                         except OSError:
                             pass
         finally:
-            for signal_number, old_handler in old_handlers.items():
-                try:
-                    signal.signal(signal_number, old_handler)
-                except (ValueError, TypeError):
-                    pass
             server.close()
             self._cleanup()
 
 
+def _never_cancelled() -> bool:
+    return False
+
+
+def _client_disconnected(connection: socket.socket) -> bool:
+    """True, sobald der Client die Verbindung geschlossen hat (z. B. Strg+C in der CLI)."""
+    # select statt MSG_DONTWAIT: bei gesetztem Socket-Timeout wartet recv sonst darauf.
+    readable, _, _ = select.select([connection], [], [], 0)
+    if not readable:
+        return False
+    try:
+        return connection.recv(1, socket.MSG_PEEK) == b""
+    except OSError:
+        return True
+
+
+@contextmanager
+def _stop_signals_raise_keyboard_interrupt() -> Iterator[None]:
+    """SIGTERM/SIGINT beenden den Daemon über den normalen Aufräumpfad."""
+
+    def stop_on_signal(_signum, _frame):
+        raise KeyboardInterrupt
+
+    old_handlers: dict[int, object] = {}
+    for signal_number in (signal.SIGTERM, signal.SIGINT):
+        try:
+            old_handlers[signal_number] = signal.getsignal(signal_number)
+            signal.signal(signal_number, stop_on_signal)
+        except ValueError:
+            # Nicht im Hauptthread (z. B. Tests): Signale nicht umlenken.
+            old_handlers.pop(signal_number, None)
+    try:
+        yield
+    finally:
+        for signal_number, old_handler in old_handlers.items():
+            signal.signal(signal_number, old_handler)
+
+
 def run_production_daemon(state_dir: str | Path) -> None:
     daemon = MediatorDaemon(None, state_dir)
-    daemon._acquire_lock()
-    capture: UstreamerCapture | None = None
-    client = None
-    preview: PreviewProcess | None = None
-    try:
+    # Signale vor dem Anlegen von Ressourcen umlenken, damit auch ein SIGTERM
+    # während des Capture-Starts aufräumt.
+    with _stop_signals_raise_keyboard_interrupt():
+        daemon._acquire_lock()
+        capture: UstreamerCapture | None = None
+        client = None
+        preview: PreviewProcess | None = None
         try:
             capture = UstreamerCapture()
             capture.start()
             client = open_serial_client()
+            preview = PreviewProcess(capture.snapshot_url, state_dir)
+            preview.start()
         except BaseException:
+            if preview is not None:
+                preview.stop()
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001 - Aufräumen darf nicht scheitern
+                    pass
             if capture is not None:
                 capture.stop()
             daemon._release_lock()
             raise
-        preview = PreviewProcess(capture.snapshot_url, state_dir)
-        preview.start()
-        mediator = Mediator(client, capture, state_dir)
-        daemon.mediator = mediator
+        daemon.mediator = Mediator(client, capture, state_dir)
+        daemon.preview = preview
         daemon.serve_forever()
-    except BaseException:
-        if daemon.mediator is None:
-            if capture is not None:
-                capture.stop()
-            if client is not None:
-                try:
-                    client.close()
-                except Exception:  # noqa: BLE001
-                    pass
-            daemon._release_lock()
-        raise
-    finally:
-        if preview is not None:
-            preview.stop()

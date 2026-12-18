@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from functools import lru_cache
+from types import MappingProxyType
+
 from .protocol import (
     MOD_LALT,
     MOD_LCTRL,
@@ -258,27 +262,33 @@ def _de_layout() -> dict[str, tuple[tuple[int, int], ...]]:
 LAYOUTS = {"us": _us_layout, "de": _de_layout}
 
 
-def get_layout(name: str) -> dict[str, tuple[tuple[int, int], ...]]:
+@lru_cache(maxsize=None)
+def _layout_table(key: str) -> Mapping[str, tuple[tuple[int, int], ...]]:
+    return MappingProxyType(LAYOUTS[key]())
+
+
+def get_layout(name: str) -> Mapping[str, tuple[tuple[int, int], ...]]:
+    """Liefert die (einmal aufgebaute, unveränderliche) Zeichentabelle eines Layouts."""
     key = name.lower()
     if key not in LAYOUTS:
         raise ValueError(f"unbekanntes Tastaturlayout: {name!r} (erlaubt: us, de)")
-    return LAYOUTS[key]()
+    return _layout_table(key)
 
 
 def char_chords(layout: str, char: str) -> tuple[tuple[int, int], ...]:
-    mapping = get_layout(layout)
-    try:
-        return mapping[char]
-    except KeyError:
-        raise ValueError(
-            f"Zeichen {char!r} wird im Layout {layout!r} nicht unterstützt"
-        ) from None
+    return tuple(text_chords(layout, char))
 
 
 def text_chords(layout: str, text: str) -> list[tuple[int, int]]:
+    mapping = get_layout(layout)
     chords: list[tuple[int, int]] = []
     for char in text:
-        chords.extend(char_chords(layout, char))
+        try:
+            chords.extend(mapping[char])
+        except KeyError:
+            raise ValueError(
+                f"Zeichen {char!r} wird im Layout {layout!r} nicht unterstützt"
+            ) from None
     return chords
 
 
@@ -292,7 +302,7 @@ def parse_key_spec(spec: str) -> tuple[int, list[int]]:
         spec = spec[:-2] + "+plus"
     modifiers = 0
     keys: list[int] = []
-    us_layout = _us_layout()
+    us_layout = get_layout("us")
     for raw in spec.split("+"):
         raw_token = raw.strip()
         token = raw_token.lower()

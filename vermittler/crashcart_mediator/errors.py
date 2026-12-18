@@ -8,6 +8,8 @@ EXIT_CODES = {
     "timeout": 3,
     "hardware": 4,
     "busy": 5,
+    "stale": 6,
+    "cancelled": 7,
 }
 
 
@@ -16,3 +18,10 @@ class MediatorError(Exception):
         super().__init__(message)
         self.kind = kind
         self.exit_code = EXIT_CODES.get(kind, 1)
+
+
+class NoSignalError(MediatorError):
+    """Der Capture-Stick liefert gerade kein Bildsignal (z. B. ustreamer offline)."""
+
+    def __init__(self, message: str):
+        super().__init__(message, "timeout")

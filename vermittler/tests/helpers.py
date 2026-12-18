@@ -42,6 +42,10 @@ class FakeCh9329ComPort:
         self.e6_when: Callable[[int, bytes], bool] | None = None
         self.closed = False
 
+    def inject_line_noise(self, data: bytes) -> None:
+        """Legt Bytes in den Empfangspuffer, z. B. Störbytes oder verspätete Antworten."""
+        self._response.extend(data)
+
     def write(self, data: bytes) -> None:
         raw = bytes(data)
         self.received_frames.append(raw)

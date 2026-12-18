@@ -111,10 +111,12 @@ def save_screenshot(image: Image.Image, path: str | Path, max_width: int = MAX_S
     return scaled.width, scaled.height
 
 
-def difference_ratio(first: Image.Image, second: Image.Image) -> float:
+def difference_ratio(
+    first: Image.Image, second: Image.Image, size: tuple[int, int] = _DIFF_SIZE
+) -> float:
     """Anteil der deutlich unterschiedlichen Pixel zwischen zwei Bildern (0..1)."""
-    a = first.convert("RGB").resize(_DIFF_SIZE)
-    b = second.convert("RGB").resize(_DIFF_SIZE)
+    a = first.convert("RGB").resize(size)
+    b = second.convert("RGB").resize(size)
     a_pixels = list(a.getdata())
     b_pixels = list(b.getdata())
     count = len(a_pixels)

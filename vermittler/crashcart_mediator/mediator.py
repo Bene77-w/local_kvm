@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image
 
 from .capture import Capture
-from .errors import MediatorError
+from .errors import MediatorError, NoSignalError
 from .geometry import (
     MAX_SCREENSHOT_WIDTH,
     chunk_relative,
@@ -18,13 +20,23 @@ from .geometry import (
     screenshot_to_abs,
 )
 from .image_ops import difference_ratio, image_signature, is_placeholder, scale_for_agent
-from .keyboard import char_chords, get_layout, parse_key_spec
+from .keyboard import get_layout, parse_key_spec, text_chords
 from .protocol import Ch9329Error, Ch9329StatusError
 from .serial_port import Ch9329Client
 
 BUTTON_BITS = {"left": 0x01, "right": 0x02, "middle": 0x04}
 MAX_SCROLL_AMOUNT = 1000
 MAX_RELATIVE_DISTANCE = 20000
+
+# Gedrückte Zustände vor dem Freigabe-Watchdog der Firmware (2 s) erneut senden.
+HOLD_REFRESH_INTERVAL = 0.5
+# So lange versucht repeat, eine nicht bestätigte Freigabe nachzuholen.
+RELEASE_CONFIRM_TIMEOUT = 1.0
+# Klicks nur, solange der Bildschirm dem gelieferten Screenshot entspricht.
+# 128×72 Felder: ein Mauszeiger ändert wenige Felder, ein aufgeklapptes Menü
+# (ca. 140×70 px bei 1920×1080) rund 0,4 % aller Felder.
+STALE_SIGNATURE_SIZE = (128, 72)
+STALE_SCREENSHOT_THRESHOLD = 0.003
 
 
 def _finite_number(
@@ -56,6 +68,19 @@ def _integer(value: object, name: str, *, minimum: int | None = None,
     return value
 
 
+def _never_cancelled() -> bool:
+    return False
+
+
+@dataclass(frozen=True)
+class DeliveredScreenshot:
+    """Bezugsbild für Koordinaten: zuletzt an den Agenten ausgelieferter Screenshot."""
+
+    signature: Image.Image
+    width: int
+    height: int
+
+
 class Mediator:
     def __init__(
         self,
@@ -70,8 +95,10 @@ class Mediator:
         self.screenshots_dir = self.state_dir / "screenshots"
         self.max_screenshot_width = max_screenshot_width
         self._layout = "us"
-        self._last_signature: Image.Image | None = None
-        self._last_size: tuple[int, int] | None = None
+        self._screenshot: DeliveredScreenshot | None = None
+        self._wait_baseline: Image.Image | None = None
+        # Vom Daemon je Anfrage gesetzt: True, sobald der Client die Verbindung schließt.
+        self.is_cancelled: Callable[[], bool] = _never_cancelled
         self._abs_x = 2048
         self._abs_y = 2048
         self._screenshot_counter = 0
@@ -132,49 +159,78 @@ class Mediator:
         except Exception:  # noqa: BLE001 - ursprünglichen Fehler nicht verdecken
             pass
 
+    def _check_cancelled(self) -> None:
+        if self.is_cancelled():
+            raise MediatorError("Aktion abgebrochen: Client hat die Verbindung getrennt", "cancelled")
+
+    def _hold(self, seconds: float, refresh: Callable[[], None] | None = None) -> None:
+        """Wartet abbrechbar; frischt einen gedrückten Zustand vor dem Firmware-Watchdog auf."""
+        now = time.monotonic()
+        deadline = now + seconds
+        next_refresh = now + HOLD_REFRESH_INTERVAL
+        while True:
+            self._check_cancelled()
+            now = time.monotonic()
+            if now >= deadline:
+                return
+            if refresh is not None and now >= next_refresh:
+                refresh()
+                next_refresh = now + HOLD_REFRESH_INTERVAL
+            time.sleep(min(0.05, deadline - now))
+
     # ------------------------------------------------------------------ Bild/Capture
+
+    def _fetch_signal_frame(self, timeout: float) -> Image.Image | None:
+        """Holt ein Bild; None, solange kein Bildsignal anliegt (Platzhalter oder offline)."""
+        try:
+            frame = self.capture.fetch(timeout=timeout)
+        except NoSignalError:
+            return None
+        return None if is_placeholder(frame) else frame
 
     def _wait_valid_frame(self, timeout: float = 10.0, interval: float = 0.05) -> Image.Image:
         deadline = time.monotonic() + max(0.0, timeout)
         last_error: MediatorError | None = None
         while True:
-            now = time.monotonic()
-            if now >= deadline and last_error is None:
-                # einmal noch versuchen, damit timeout=0 nicht grundlos scheitert
-                pass
+            remaining = deadline - time.monotonic()
             try:
-                frame = self.capture.fetch(timeout=max(0.2, min(2.0, max(0.2, deadline - now))))
+                frame = self._fetch_signal_frame(timeout=max(0.2, min(2.0, remaining)))
             except MediatorError as exc:
                 last_error = exc
-                frame = None
-            if frame is not None:
-                if not is_placeholder(frame):
+            else:
+                if frame is not None:
                     return frame
                 last_error = MediatorError(
                     "kein gültiges Bildsignal (nur Platzhalter-Frames)", "timeout"
                 )
             if time.monotonic() >= deadline:
-                assert last_error is not None
                 raise last_error
-            time.sleep(interval)
+            self._hold(interval)
 
-    def _store_last(self, frame: Image.Image) -> tuple[int, int]:
-        self._last_signature = image_signature(frame)
-        width, height = scale_dimensions(frame.width, frame.height, self.max_screenshot_width)
-        self._last_size = (width, height)
-        return self._last_size
-
-    def _ensure_size(self) -> tuple[int, int]:
-        if self._last_size is None:
-            frame = self._wait_valid_frame(timeout=5.0)
-            self._store_last(frame)
-        assert self._last_size is not None
-        return self._last_size
-
-    def _to_abs(self, x: float, y: float) -> tuple[int, int]:
-        width, height = self._ensure_size()
+    def _screen_coordinates(self, *points: tuple[float, float]) -> list[tuple[int, int]]:
+        """Rechnet Screenshot-Koordinaten um, wenn der Bildschirm noch dem Screenshot entspricht."""
+        delivered = self._screenshot
+        if delivered is None:
+            raise MediatorError(
+                "Koordinaten beziehen sich auf einen Screenshot: erst `screenshot` holen", "stale"
+            )
+        frame = self._wait_valid_frame(timeout=2.0)
+        size = scale_dimensions(frame.width, frame.height, self.max_screenshot_width)
+        if size != (delivered.width, delivered.height):
+            raise MediatorError(
+                f"Bildauflösung hat gewechselt ({delivered.width}×{delivered.height} → "
+                f"{size[0]}×{size[1]}): erst neuen Screenshot holen",
+                "stale",
+            )
+        ratio = difference_ratio(delivered.signature, frame, size=STALE_SIGNATURE_SIZE)
+        if ratio > STALE_SCREENSHOT_THRESHOLD:
+            raise MediatorError(
+                f"Bildschirm hat sich seit dem letzten Screenshot geändert ({ratio:.1%}): "
+                "erst neuen Screenshot holen",
+                "stale",
+            )
         try:
-            return screenshot_to_abs(x, y, width, height)
+            return [screenshot_to_abs(x, y, delivered.width, delivered.height) for x, y in points]
         except ValueError as exc:
             raise MediatorError(str(exc), "invalid") from exc
 
@@ -188,10 +244,11 @@ class Mediator:
             self._screenshot_counter += 1
             path = self.screenshots_dir / f"screenshot-{int(time.time() * 1000)}-{self._screenshot_counter}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
-        # Nicht Platzhalter: frame ist bereits validiert.
         scaled.save(path, format="PNG")
-        self._last_signature = image_signature(frame)
-        self._last_size = (scaled.width, scaled.height)
+        self._screenshot = DeliveredScreenshot(
+            image_signature(frame, STALE_SIGNATURE_SIZE), scaled.width, scaled.height
+        )
+        self._wait_baseline = image_signature(frame)
         return {"path": str(path.resolve()), "width": scaled.width, "height": scaled.height}
 
     # ------------------------------------------------------------------ Tastatur
@@ -208,8 +265,7 @@ class Mediator:
     def _press_and_release(self, modifiers: int, keys: list[int], hold: float) -> None:
         self._kb(modifiers, keys)
         try:
-            if hold > 0:
-                time.sleep(hold)
+            self._hold(hold, refresh=lambda: self._kb(modifiers, keys))
         finally:
             self._kb(0, [])
 
@@ -229,6 +285,16 @@ class Mediator:
         cause = exc.__cause__
         return isinstance(cause, Ch9329StatusError) and cause.status == 0xE6
 
+    def _release_keyboard_confirmed(self) -> bool:
+        """Sendet die Tastatur-Freigabe; False, wenn das Ziel-USB sie gerade ablehnt (E6)."""
+        try:
+            self._kb(0, [])
+        except MediatorError as exc:
+            if not self._is_transient_e6(exc):
+                raise
+            return False
+        return True
+
     def repeat(
         self,
         spec: str,
@@ -236,6 +302,7 @@ class Mediator:
         interval: float = 0.15,
         hold: float = 0.05,
     ) -> dict:
+        """Drückt eine Taste wiederholt; gezählt wird nur ein Druck mit bestätigter Freigabe."""
         try:
             modifiers, keys = parse_key_spec(spec)
         except ValueError as exc:
@@ -245,22 +312,40 @@ class Mediator:
         hold = _finite_number(hold, "hold")
         count = 0
         failed = 0
+        release_pending = False
         last_error: MediatorError | None = None
         deadline = time.monotonic() + duration
         with self._guard():
             while True:
-                try:
-                    self._press_and_release(modifiers, keys, hold)
-                    count += 1
-                except MediatorError as exc:
-                    if not self._is_transient_e6(exc):
-                        raise
-                    failed += 1
-                    last_error = exc
+                if release_pending:
+                    release_pending = not self._release_keyboard_confirmed()
+                if not release_pending:
+                    try:
+                        self._kb(modifiers, keys)
+                    except MediatorError as exc:
+                        if not self._is_transient_e6(exc):
+                            raise
+                        failed += 1
+                        last_error = exc
+                    else:
+                        self._hold(hold, refresh=lambda: self._kb(modifiers, keys))
+                        if self._release_keyboard_confirmed():
+                            count += 1
+                        else:
+                            release_pending = True
+                            failed += 1
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                time.sleep(min(interval, remaining))
+                self._hold(min(interval, remaining))
+            confirm_deadline = time.monotonic() + RELEASE_CONFIRM_TIMEOUT
+            while release_pending:
+                if time.monotonic() >= confirm_deadline:
+                    raise MediatorError(
+                        f"Freigabe von {spec} nicht bestätigt (Ziel-USB meldet E6)", "hardware"
+                    )
+                self._hold(0.05)
+                release_pending = not self._release_keyboard_confirmed()
         if count == 0 and last_error is not None:
             raise last_error
         return {"spec": spec, "count": count, "failed": failed}
@@ -276,18 +361,14 @@ class Mediator:
         hold = _finite_number(hold, "hold")
         delay = _finite_number(delay, "delay")
         try:
-            chords: list[tuple[int, int]] = []
-            for char in text:
-                chords.extend(char_chords(target_layout, char))
-            get_layout(target_layout)
+            chords = text_chords(target_layout, text)
         except ValueError as exc:
             raise MediatorError(str(exc), "invalid") from exc
         self._layout = target_layout
         with self._guard():
             for modifiers, usage in chords:
                 self._press_and_release(modifiers, [usage], hold)
-                if delay > 0:
-                    time.sleep(delay)
+                self._hold(delay)
         return {
             "text": text,
             "layout": self._layout,
@@ -308,7 +389,7 @@ class Mediator:
     def move(self, x: float, y: float) -> dict:
         x = _finite_number(x, "x", minimum=None)
         y = _finite_number(y, "y", minimum=None)
-        abs_x, abs_y = self._to_abs(x, y)
+        [(abs_x, abs_y)] = self._screen_coordinates((x, y))
         with self._guard():
             self._abs(0, abs_x, abs_y, 0)
             self._abs_x, self._abs_y = abs_x, abs_y
@@ -319,8 +400,7 @@ class Mediator:
         self._abs_x, self._abs_y = abs_x, abs_y
         self._abs(button_bit, abs_x, abs_y, 0)
         try:
-            if hold > 0:
-                time.sleep(hold)
+            self._hold(hold, refresh=lambda: self._abs(button_bit, abs_x, abs_y, 0))
         finally:
             self._abs(0, abs_x, abs_y, 0)
 
@@ -329,7 +409,7 @@ class Mediator:
         x = _finite_number(x, "x", minimum=None)
         y = _finite_number(y, "y", minimum=None)
         button_bit = self._button_bit(button)
-        abs_x, abs_y = self._to_abs(x, y)
+        [(abs_x, abs_y)] = self._screen_coordinates((x, y))
         with self._guard():
             self._click_abs(abs_x, abs_y, button_bit, hold)
         return {"x": x, "y": y, "button": button.lower(), "abs": [abs_x, abs_y]}
@@ -343,10 +423,17 @@ class Mediator:
         interval: float = 0.08,
     ) -> dict:
         interval = _finite_number(interval, "interval")
-        self.click(x, y, button=button, hold=hold)
-        time.sleep(interval)
-        self.click(x, y, button=button, hold=hold)
-        return {"x": x, "y": y, "button": button.lower(), "count": 2}
+        hold = _finite_number(hold, "hold")
+        x = _finite_number(x, "x", minimum=None)
+        y = _finite_number(y, "y", minimum=None)
+        button_bit = self._button_bit(button)
+        # Einmal prüfen: der erste Klick darf das Bild verändern (z. B. Markierung).
+        [(abs_x, abs_y)] = self._screen_coordinates((x, y))
+        with self._guard():
+            self._click_abs(abs_x, abs_y, button_bit, hold)
+            self._hold(interval)
+            self._click_abs(abs_x, abs_y, button_bit, hold)
+        return {"x": x, "y": y, "button": button.lower(), "count": 2, "abs": [abs_x, abs_y]}
 
     def right_click(self, x: float, y: float, hold: float = 0.05) -> dict:
         return self.click(x, y, button="right", hold=hold)
@@ -383,8 +470,7 @@ class Mediator:
                 self._rel(0, step_x, step_y, 0)
             self._rel(button_bit, 0, 0, 0)
             try:
-                if hold > 0:
-                    time.sleep(hold)
+                self._hold(hold, refresh=lambda: self._rel(button_bit, 0, 0, 0))
             finally:
                 self._rel(0, 0, 0, 0)
         return {"dx": dx, "dy": dy, "button": button.lower(), "steps": len(steps)}
@@ -400,8 +486,7 @@ class Mediator:
     ) -> dict:
         duration = _finite_number(duration, "duration")
         button_bit = self._button_bit(button)
-        start_x, start_y = self._to_abs(x1, y1)
-        end_x, end_y = self._to_abs(x2, y2)
+        (start_x, start_y), (end_x, end_y) = self._screen_coordinates((x1, y1), (x2, y2))
         steps = max(2, min(50, int(max(duration, 0.05) / 0.03) + 1))
         with self._guard():
             current_x, current_y = start_x, start_y
@@ -412,7 +497,7 @@ class Mediator:
                     current_x = round(start_x + (end_x - start_x) * index / steps)
                     current_y = round(start_y + (end_y - start_y) * index / steps)
                     self._abs(button_bit, current_x, current_y, 0)
-                    time.sleep(duration / steps)
+                    self._hold(duration / steps)
             finally:
                 self._abs(0, current_x, current_y, 0)
                 self._abs_x, self._abs_y = current_x, current_y
@@ -437,19 +522,20 @@ class Mediator:
         threshold = _finite_number(threshold, "threshold")
         if not 0.0 <= threshold <= 1.0:
             raise MediatorError("threshold muss zwischen 0 und 1 liegen", "invalid")
-        baseline = self._last_signature
+        baseline = self._wait_baseline
         if baseline is None:
             baseline = image_signature(self._wait_valid_frame(timeout=min(timeout, 5.0)))
         start = time.monotonic()
         deadline = start + timeout
         while time.monotonic() < deadline:
-            frame = self.capture.fetch(timeout=max(0.2, min(2.0, deadline - time.monotonic())))
-            if is_placeholder(frame):
-                time.sleep(interval)
+            frame = self._fetch_signal_frame(max(0.2, min(2.0, deadline - time.monotonic())))
+            if frame is None:
+                self._hold(interval)
                 continue
             ratio = difference_ratio(baseline, frame)
             if ratio > threshold:
-                width, height = self._store_last(frame)
+                self._wait_baseline = image_signature(frame)
+                width, height = scale_dimensions(frame.width, frame.height, self.max_screenshot_width)
                 return {
                     "changed": True,
                     "difference": ratio,
@@ -457,7 +543,7 @@ class Mediator:
                     "height": height,
                     "elapsed": time.monotonic() - start,
                 }
-            time.sleep(interval)
+            self._hold(interval)
         raise MediatorError("Timeout: Bild hat sich nicht geändert", "timeout")
 
     def wait_stable(
@@ -478,11 +564,11 @@ class Mediator:
         previous: Image.Image | None = None
         stable_comparisons = 0
         while time.monotonic() < deadline:
-            frame = self.capture.fetch(timeout=max(0.2, min(2.0, deadline - time.monotonic())))
-            if is_placeholder(frame):
+            frame = self._fetch_signal_frame(max(0.2, min(2.0, deadline - time.monotonic())))
+            if frame is None:
                 previous = None
                 stable_comparisons = 0
-                time.sleep(interval)
+                self._hold(interval)
                 continue
             signature = image_signature(frame)
             if previous is not None and difference_ratio(previous, signature) <= threshold:
@@ -491,14 +577,15 @@ class Mediator:
                 stable_comparisons = 0
             previous = signature
             if stable_comparisons >= stable_frames - 1:
-                width, height = self._store_last(frame)
+                self._wait_baseline = signature
+                width, height = scale_dimensions(frame.width, frame.height, self.max_screenshot_width)
                 return {
                     "stable": True,
                     "width": width,
                     "height": height,
                     "elapsed": time.monotonic() - start,
                 }
-            time.sleep(interval)
+            self._hold(interval)
         raise MediatorError("Timeout: Bild wurde nicht stabil", "timeout")
 
     def info(self) -> dict:
@@ -512,7 +599,9 @@ class Mediator:
         result.update(
             {
                 "layout": self._layout,
-                "last_screenshot_size": list(self._last_size) if self._last_size else None,
+                "last_screenshot_size": (
+                    [self._screenshot.width, self._screenshot.height] if self._screenshot else None
+                ),
                 "abs_position": [self._abs_x, self._abs_y],
             }
         )

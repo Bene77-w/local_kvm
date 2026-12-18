@@ -2,9 +2,18 @@ import tempfile
 import time
 import unittest
 
-from crashcart_mediator.errors import MediatorError
+from PIL import Image, ImageDraw
+
+from crashcart_mediator.errors import MediatorError, NoSignalError
 from crashcart_mediator.protocol import CMD_KB_GENERAL, CMD_MS_ABS, CMD_MS_REL
 from tests.helpers import fixture_image, make_daemon_mediator
+
+
+def with_rectangle(image: Image.Image, box: tuple[int, int, int, int]) -> Image.Image:
+    """Kopie mit einem gefüllten Rechteck, z. B. Mauszeiger oder aufgeklapptes Menü."""
+    changed = image.copy()
+    ImageDraw.Draw(changed).rectangle(box, fill=(250, 40, 40))
+    return changed
 
 
 class MediatorInputTests(unittest.TestCase):
@@ -212,6 +221,114 @@ class MediatorInputTests(unittest.TestCase):
         with self.assertRaises(MediatorError) as ctx:
             self.mediator.wait_change(timeout=1.0, interval=0.01)
         self.assertEqual(ctx.exception.kind, "hardware")
+
+    # ---------------------------------------------------- Koordinaten gegen den Screenshot
+
+    def test_click_is_refused_when_screen_changed_since_screenshot(self):
+        # LightDM-Fall: Menü klappt auf (ca. 140×70 px bei 1920×1080), Klick ohne neuen Screenshot
+        self.capture.set(with_rectangle(fixture_image("desktop_valid.png"), (1780, 24, 1919, 94)))
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.click(1220, 44, hold=0)
+        self.assertEqual(ctx.exception.kind, "stale")
+        self.assertEqual(ctx.exception.exit_code, 6)
+        self.assertEqual(self.port.abs_reports, [])
+
+    def test_click_tolerates_moved_mouse_pointer(self):
+        self.capture.set(with_rectangle(fixture_image("desktop_valid.png"), (900, 500, 920, 520)))
+        self.mediator.click(640, 360, hold=0)
+        self.assertEqual(self.port.abs_reports[-1][1], 0x00)
+
+    def test_click_needs_a_screenshot_first(self):
+        mediator, port, _ = make_daemon_mediator(self.tmp.name, [fixture_image("desktop_valid.png")])
+        with self.assertRaises(MediatorError) as ctx:
+            mediator.click(10, 10, hold=0)
+        self.assertEqual(ctx.exception.kind, "stale")
+        self.assertEqual(port.abs_reports, [])
+
+    def test_wait_stable_after_mode_change_does_not_shift_click_coordinates(self):
+        self.capture.set(fixture_image("desktop_valid.png").resize((1024, 768)))
+        self.mediator.wait_stable(timeout=1.0, interval=0.01)
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.click(500, 350, hold=0)
+        self.assertEqual(ctx.exception.kind, "stale")
+        self.mediator.screenshot(timeout=1.0)
+        result = self.mediator.click(500, 350, hold=0)
+        self.assertEqual(result["abs"], [2001, 1869])
+
+    def test_double_click_checks_screen_once(self):
+        # Der erste Klick darf das Bild verändern (Markierung), der zweite gehört dazu.
+        original_click = self.mediator._click_abs
+
+        def click_then_highlight(*args, **kwargs):
+            original_click(*args, **kwargs)
+            self.capture.set(fixture_image("dark_text_valid.png"))
+
+        self.mediator._click_abs = click_then_highlight
+        self.mediator.double_click(10, 20, hold=0, interval=0)
+        self.assertEqual(sum(1 for r in self.port.abs_reports if r[1] == 0x01), 2)
+
+    # ---------------------------------------------------- Halten, Abbruch, Freigabe
+
+    def test_long_hold_is_refreshed_before_firmware_watchdog(self):
+        self.mediator.key("a", hold=1.1)
+        presses = [r for r in self.port.keyboard_reports if r[2] == 0x04]
+        self.assertGreaterEqual(len(presses), 3)
+        self.assertEqual(self.port.keyboard_reports[-1], bytes(8))
+
+    def test_cancelled_typing_stops_and_releases(self):
+        calls = {"count": 0}
+
+        def cancel_after_some_checks():
+            calls["count"] += 1
+            return calls["count"] > 3
+
+        self.mediator.is_cancelled = cancel_after_some_checks
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.type_text("abcdefghijklmnop", hold=0.01)
+        self.assertEqual(ctx.exception.kind, "cancelled")
+        typed = [r for r in self.port.keyboard_reports if r != bytes(8)]
+        self.assertLess(len(typed), 16)
+        self.assertEqual(self.port.keyboard_reports[-1], bytes(8))
+
+    def test_repeat_counts_press_only_with_confirmed_release(self):
+        remaining = {"release_failures": 1}
+
+        def release_fails_once(cmd, payload):
+            if cmd == CMD_KB_GENERAL and payload == bytes(8) and remaining["release_failures"]:
+                remaining["release_failures"] -= 1
+                return True
+            return False
+
+        self.port.e6_when = release_fails_once
+        result = self.mediator.repeat("F2", duration=0.05, interval=0.005, hold=0)
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(self.port.keyboard_reports[-1], bytes(8))
+        presses = sum(1 for r in self.port.keyboard_reports if r[2] == 0x3B)
+        self.assertEqual(result["count"], presses - 1)
+
+    def test_repeat_fails_when_release_is_never_confirmed(self):
+        def release_always_fails(cmd, payload):
+            return cmd == CMD_KB_GENERAL and payload == bytes(8)
+
+        self.port.e6_when = release_always_fails
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.repeat("F2", duration=0.02, interval=0.005, hold=0)
+        self.assertEqual(ctx.exception.kind, "hardware")
+        self.assertIn("Freigabe", str(ctx.exception))
+
+    # ---------------------------------------------------- Bildsignal
+
+    def test_offline_capture_counts_as_missing_signal(self):
+        def offline(timeout=3.0):
+            raise NoSignalError("ustreamer meldet kein Signal")
+
+        self.capture.fetch = offline
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.screenshot(timeout=0.3)
+        self.assertEqual(ctx.exception.kind, "timeout")
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.wait_stable(timeout=0.3, interval=0.01)
+        self.assertEqual(ctx.exception.kind, "timeout")
 
     def test_info(self):
         info = self.mediator.info()
