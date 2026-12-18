@@ -1,6 +1,6 @@
 ---
 name: os-install-crashcart
-description: Bedient ein Zielgerät über das portable KVM-Crashcart (Screenshot, Tastatur, Maus, Warten) für BIOS/UEFI, Bootmenüs und OS-Installationen.
+description: Vor jedem Zugriff auf Capture-Stick, ESP32 oder Zielgerät laden. Bedient ein Zielgerät über das portable KVM-Crashcart (Screenshot, Tastatur, Maus, Warten) für BIOS/UEFI, Bootmenüs und OS-Installationen.
 ---
 
 # OS-Install-Crashcart bedienen
