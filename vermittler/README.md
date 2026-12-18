@@ -27,6 +27,12 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   muss der Stream (z. B. `ustreamer` oder GStreamer) bereits laufen, bevor
   der Zielrechner Grafik ausgibt, und darf während Aufnahme oder
   BIOS-Phase nicht geschlossen werden.
+- **Vorschau** (`preview.py`) startet mit dem Daemon automatisch ein
+  resizbares GTK-Fenster, das Snapshots des laufenden `ustreamer` abruft
+  (kein eigener Gerätezugriff). Das normale Fenster lässt sich minimieren
+  oder in den Hintergrund legen; Schließen beendet nur die Vorschau, nicht
+  Stream oder Daemon. Ohne `DISPLAY`/`WAYLAND_DISPLAY` oder mit
+  `CRASHCART_PREVIEW=0` wird sie still übersprungen.
 - **COM-Port** (`crashcart_mediator/serial_port.py`) spricht CH9329 mit
   9600 Baud 8N1. Die Firmware versteht `0x01`, `0x02`, `0x04`, `0x05`;
   Fehlerstatus E1–E6 werden als Hardwarefehler gemeldet.
@@ -39,7 +45,9 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
 ## Installation
 
 Voraussetzungen: Linux, Python 3.12, `ustreamer` (z. B.
-`sudo apt install ustreamer`), `Pillow` und `pyserial`.
+`sudo apt install ustreamer`), `Pillow` und `pyserial`; für das
+Vorschaufenster zusätzlich GTK3 über PyGObject (`python3-gi`,
+`gir1.2-gtk-3.0`).
 
 ```bash
 cd /home/bene/Projekte/local_kvm
@@ -57,6 +65,8 @@ Konfiguration über Umgebungsvariablen (Standardwerte in Klammern):
   (`/dev/v4l/by-id/usb-MACROSILICON_USB_Video-video-index0`)
 - `CRASHCART_USTREAMER` (`ustreamer`), `CRASHCART_USTREAMER_PORT` (`8080`)
 - `CRASHCART_CONTROLLER` (`default`)
+- `CRASHCART_PREVIEW` (automatisch bei gesetztem `DISPLAY` oder
+  `WAYLAND_DISPLAY`; `0` deaktiviert das Vorschaufenster)
 
 ## CLI
 

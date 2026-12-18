@@ -13,6 +13,7 @@ from pathlib import Path
 from .capture import UstreamerCapture
 from .errors import MediatorError
 from .mediator import Mediator
+from .preview import PreviewProcess
 from .serial_port import open_serial_client
 
 READ_ONLY_ACTIONS = {"screenshot", "wait_change", "wait_stable", "info"}
@@ -234,6 +235,7 @@ def run_production_daemon(state_dir: str | Path) -> None:
     daemon._acquire_lock()
     capture: UstreamerCapture | None = None
     client = None
+    preview: PreviewProcess | None = None
     try:
         try:
             capture = UstreamerCapture()
@@ -244,6 +246,8 @@ def run_production_daemon(state_dir: str | Path) -> None:
                 capture.stop()
             daemon._release_lock()
             raise
+        preview = PreviewProcess(capture.snapshot_url, state_dir)
+        preview.start()
         mediator = Mediator(client, capture, state_dir)
         daemon.mediator = mediator
         daemon.serve_forever()
@@ -258,3 +262,6 @@ def run_production_daemon(state_dir: str | Path) -> None:
                     pass
             daemon._release_lock()
         raise
+    finally:
+        if preview is not None:
+            preview.stop()
