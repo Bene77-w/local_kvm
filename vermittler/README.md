@@ -21,6 +21,12 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   (`--format=MJPEG --resolution=1920x1080 --desired-fps=30`) auf
   `127.0.0.1:8080` und holt Snapshots per HTTP. Platzhalter-Frames
   (schwarz/grün) werden verworfen und nie als Screenshot ausgeliefert.
+- **MS2109-Capture-Stick:** Der Stick meldet HPD/EDID am HDMI-Eingang nur,
+  solange ein UVC-Videostream geöffnet ist; ohne aktiven Stream bleibt er
+  für die Grafikquelle `disconnected` und liefert schwarze Frames. Deshalb
+  muss der Stream (z. B. `ustreamer` oder GStreamer) bereits laufen, bevor
+  der Zielrechner Grafik ausgibt, und darf während Aufnahme oder
+  BIOS-Phase nicht geschlossen werden.
 - **COM-Port** (`crashcart_mediator/serial_port.py`) spricht CH9329 mit
   9600 Baud 8N1. Die Firmware versteht `0x01`, `0x02`, `0x04`, `0x05`;
   Fehlerstatus E1–E6 werden als Hardwarefehler gemeldet.
