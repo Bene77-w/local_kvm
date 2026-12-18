@@ -156,7 +156,7 @@ static void handle_get_info(const ch9329_state_t *state, ch9329_outcome_t *out) 
         0x31,
         state->usb_ready ? 0x01 : 0x00,
         (uint8_t)(state->leds & 0x07),
-        0x00, /* 0x03 would mean the target computer is asleep */
+        state->sleeping ? 0x03 : 0x00,
         0x00, 0x00, 0x00, 0x00,
     };
     out->response_len = ch9329_encode_frame(out->response, 0x00, 0x81, info,
@@ -383,6 +383,11 @@ bool ch9329_any_pressed(const ch9329_state_t *state) {
         }
     }
     return state->abs_buttons != 0 || state->rel_buttons != 0;
+}
+
+bool ch9329_watchdog_due(const ch9329_state_t *state, int64_t elapsed_us) {
+    return ch9329_any_pressed(state) &&
+           elapsed_us >= CH9329_LINK_WATCHDOG_TIMEOUT_US;
 }
 
 void ch9329_release_all(ch9329_state_t *state, ch9329_reports_t *reports) {

@@ -41,6 +41,15 @@ def make_frame(cmd: int, data: bytes = b"", addr: int = 0) -> bytes:
     return body + bytes([checksum(body)])
 
 
+def valid_frame(frame: bytes) -> bool:
+    return (
+        len(frame) >= 6
+        and frame[0:2] == b"\x57\xab"
+        and len(frame) == 6 + frame[4]
+        and checksum(frame[:-1]) == frame[-1]
+    )
+
+
 def send_frame(port: serial.Serial, payload: bytes, expect_reply: bool = True) -> bytes:
     port.reset_input_buffer()
     port.write(payload)
@@ -55,9 +64,22 @@ def send_frame(port: serial.Serial, payload: bytes, expect_reply: bool = True) -
         if not chunk:
             continue
         reply += chunk
+        if len(reply) >= 2 and reply[0:2] != b"\x57\xab":
+            break
         if len(reply) >= 5 and len(reply) >= 6 + reply[4]:
             break
     return reply
+
+
+def response_status(reply: bytes, request_cmd: int) -> int | None:
+    """Gibt den Statuscode zurück, oder None bei ungültiger/fehlender Antwort."""
+    if not valid_frame(reply) or reply[4] != 1:
+        return None
+    if reply[3] not in (request_cmd | 0x80, request_cmd | 0xC0):
+        return None
+    if reply[3] == (request_cmd | 0x80) and reply[5] != 0:
+        return None
+    return reply[5]
 
 
 def keyboard_report(mods: int, keycode: int | None) -> bytes:
@@ -70,7 +92,7 @@ def keyboard_report(mods: int, keycode: int | None) -> bytes:
 def cmd_info(args: argparse.Namespace) -> int:
     with serial.Serial(args.port, BAUD_RATE, timeout=0.02) as port:
         reply = send_frame(port, make_frame(0x01))
-    if len(reply) != 14:
+    if not valid_frame(reply) or reply[3] != 0x81 or reply[4] != 8:
         print(f"unerwartete Antwort: {reply.hex(' ')}", file=sys.stderr)
         return 1
     version, usb, leds, sleep = reply[5], reply[6], reply[7], reply[8]
@@ -92,6 +114,9 @@ def cmd_key(args: argparse.Namespace) -> int:
         time.sleep(args.hold)
         up = send_frame(port, make_frame(0x02, keyboard_report(0, None)))
     print(f"down={down.hex(' ')} up={up.hex(' ')}")
+    if response_status(down, 0x02) != 0 or response_status(up, 0x02) != 0:
+        print("Tastenbefehl wurde nicht bestätigt", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -103,16 +128,24 @@ def cmd_repeat(args: argparse.Namespace) -> int:
     keycode = KEYCODES[name]
     deadline = time.monotonic() + args.duration
     count = 0
+    failed = False
+    release = b""
     with serial.Serial(args.port, BAUD_RATE, timeout=0.02) as port:
         try:
             while time.monotonic() < deadline:
-                send_frame(port, make_frame(0x02, keyboard_report(0, keycode)))
+                down = send_frame(port, make_frame(0x02, keyboard_report(0, keycode)))
                 time.sleep(args.hold)
-                send_frame(port, make_frame(0x02, keyboard_report(0, None)))
+                up = send_frame(port, make_frame(0x02, keyboard_report(0, None)))
                 count += 1
+                if response_status(down, 0x02) != 0 or response_status(up, 0x02) != 0:
+                    failed = True
+                    break
                 time.sleep(args.interval)
         finally:
-            send_frame(port, make_frame(0x02, keyboard_report(0, None)))
+            release = send_frame(port, make_frame(0x02, keyboard_report(0, None)))
+    if failed or response_status(release, 0x02) != 0:
+        print(f"Wiederholung fehlgeschlagen nach {count} Versuchen", file=sys.stderr)
+        return 1
     print(f"{count} Wiederholungen von {name}")
     return 0
 
@@ -120,8 +153,14 @@ def cmd_repeat(args: argparse.Namespace) -> int:
 def cmd_raw(args: argparse.Namespace) -> int:
     payload = bytes.fromhex(args.hex)
     with serial.Serial(args.port, BAUD_RATE, timeout=0.02) as port:
-        reply = send_frame(port, payload, expect_reply=args.no_reply is False)
+        reply = send_frame(port, payload, expect_reply=not args.no_reply)
+    if args.no_reply:
+        print("(keine Antwort erwartet)")
+        return 0
     print(reply.hex(" ") if reply else "(keine Antwort)")
+    if not valid_frame(reply):
+        print("ungültige oder fehlende Antwort", file=sys.stderr)
+        return 1
     return 0
 
 

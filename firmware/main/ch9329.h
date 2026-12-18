@@ -8,6 +8,7 @@
 #define CH9329_MAX_DATA 64
 #define CH9329_MAX_FRAME (6 + CH9329_MAX_DATA)
 #define CH9329_PARA_CFG_LEN 50
+#define CH9329_LINK_WATCHDOG_TIMEOUT_US (2LL * 1000LL * 1000LL)
 
 typedef enum {
     CH9329_CMD_GET_INFO = 0x01,
@@ -40,6 +41,7 @@ typedef struct {
     uint16_t abs_y;
     uint8_t rel_buttons;
     bool usb_ready;
+    bool sleeping;
     uint8_t leds;
 } ch9329_state_t;
 
@@ -84,6 +86,7 @@ void ch9329_process(ch9329_state_t *state, const uint8_t *buf, size_t len,
 /* Builds empty reports for keyboard and both mouse interfaces. */
 void ch9329_release_all(ch9329_state_t *state, ch9329_reports_t *reports);
 bool ch9329_any_pressed(const ch9329_state_t *state);
+bool ch9329_watchdog_due(const ch9329_state_t *state, int64_t elapsed_us);
 
 const uint8_t *ch9329_default_para_cfg(void);
 

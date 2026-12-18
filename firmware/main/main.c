@@ -19,7 +19,6 @@
 
 #define FRAME_GAP_MS 3
 #define RX_FRAME_BUFFER_SIZE 128
-#define LINK_WATCHDOG_TIMEOUT_US (2LL * 1000LL * 1000LL)
 #define UART_TX_TIMEOUT_MS 100
 
 static void uart_init(void) {
@@ -50,6 +49,50 @@ static void send_response(const ch9329_outcome_t *outcome) {
     uart_wait_tx_done(UART_PORT, pdMS_TO_TICKS(UART_TX_TIMEOUT_MS));
 }
 
+static void process_frame(const uint8_t *frame, size_t len,
+                          ch9329_state_t *state,
+                          int64_t *last_valid_frame_us) {
+    ch9329_state_t next_state = *state;
+    ch9329_outcome_t outcome;
+    ch9329_process(&next_state, frame, len, &outcome);
+
+    if (outcome.valid_frame) {
+        *last_valid_frame_us = esp_timer_get_time();
+    }
+    if (reports_pending(&outcome.reports)) {
+        if (hid_tinyusb_send_reports(&outcome.reports)) {
+            *state = next_state;
+        } else {
+            outcome.response_len = ch9329_encode_error_response(
+                outcome.response, outcome.request_cmd,
+                CH9329_STATUS_ERR_OPERATE);
+        }
+    } else {
+        *state = next_state;
+    }
+    send_response(&outcome);
+}
+
+static void send_overflow_error(const uint8_t *frame, size_t len) {
+    uint8_t request_cmd = len >= 4 ? frame[3] : 0;
+    ch9329_outcome_t outcome;
+    memset(&outcome, 0, sizeof(outcome));
+    outcome.response_len = ch9329_encode_error_response(
+        outcome.response, request_cmd, CH9329_STATUS_ERR_PARA);
+    send_response(&outcome);
+}
+
+static bool release_all_state(ch9329_state_t *state) {
+    ch9329_state_t released = *state;
+    ch9329_reports_t reports;
+    ch9329_release_all(&released, &reports);
+    if (!hid_tinyusb_send_reports(&reports)) {
+        return false;
+    }
+    *state = released;
+    return true;
+}
+
 void app_main(void) {
     ch9329_state_t state;
     ch9329_state_init(&state);
@@ -60,24 +103,25 @@ void app_main(void) {
 
     uint8_t frame_buffer[RX_FRAME_BUFFER_SIZE];
     size_t frame_len = 0;
+    bool rx_overflow = false;
     int64_t last_valid_frame_us = esp_timer_get_time();
 
     while (true) {
         ESP_ERROR_CHECK(esp_task_wdt_reset());
 
         state.usb_ready = hid_tinyusb_usb_ready();
+        state.sleeping = hid_tinyusb_target_sleeping();
         state.leds = hid_tinyusb_get_leds();
 
         if (hid_tinyusb_take_reset_event()) {
             ch9329_state_init(&state);
             hid_tinyusb_reset_snapshots();
             state.usb_ready = hid_tinyusb_usb_ready();
+            state.sleeping = hid_tinyusb_target_sleeping();
             state.leds = hid_tinyusb_get_leds();
             last_valid_frame_us = esp_timer_get_time();
             if (state.usb_ready) {
-                ch9329_reports_t empty_reports;
-                ch9329_release_all(&state, &empty_reports);
-                (void)hid_tinyusb_send_reports(&empty_reports);
+                (void)release_all_state(&state);
             }
         }
 
@@ -88,34 +132,22 @@ void app_main(void) {
             if (frame_len < sizeof(frame_buffer)) {
                 frame_buffer[frame_len++] = byte;
             } else {
-                frame_len = 0;
+                rx_overflow = true;
             }
-            continue;
-        }
-
-        if (frame_len > 0) {
-            ch9329_outcome_t outcome;
-            ch9329_process(&state, frame_buffer, frame_len, &outcome);
+        } else if (frame_len > 0) {
+            if (rx_overflow) {
+                send_overflow_error(frame_buffer, frame_len);
+            } else {
+                process_frame(frame_buffer, frame_len, &state,
+                              &last_valid_frame_us);
+            }
             frame_len = 0;
-
-            if (outcome.valid_frame) {
-                last_valid_frame_us = esp_timer_get_time();
-            }
-            if (reports_pending(&outcome.reports) &&
-                !hid_tinyusb_send_reports(&outcome.reports)) {
-                outcome.response_len = ch9329_encode_error_response(
-                    outcome.response, outcome.request_cmd,
-                    CH9329_STATUS_ERR_OPERATE);
-            }
-            send_response(&outcome);
+            rx_overflow = false;
         }
 
         int64_t now = esp_timer_get_time();
-        if (ch9329_any_pressed(&state) &&
-            (now - last_valid_frame_us) >= LINK_WATCHDOG_TIMEOUT_US) {
-            ch9329_reports_t release_reports;
-            ch9329_release_all(&state, &release_reports);
-            (void)hid_tinyusb_send_reports(&release_reports);
+        if (ch9329_watchdog_due(&state, now - last_valid_frame_us)) {
+            (void)release_all_state(&state);
         }
     }
 }

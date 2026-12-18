@@ -70,10 +70,11 @@ static const uint8_t hid_configuration_descriptor[] = {
                        HID_POLL_INTERVAL_MS),
 };
 
-static volatile uint8_t s_keyboard_report[8];
-static volatile uint8_t s_mouse_rel_report[3];
-static volatile uint8_t s_mouse_abs_report[7];
-static volatile uint8_t s_leds;
+static portMUX_TYPE s_snapshot_lock = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t s_keyboard_report[8];
+static uint8_t s_mouse_rel_report[3];
+static uint8_t s_mouse_abs_report[7];
+static uint8_t s_leds;
 static volatile bool s_reset_event;
 
 static void device_event_cb(tinyusb_event_t *event, void *arg) {
@@ -107,33 +108,40 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance) {
     }
 }
 
-static uint16_t copy_report(volatile const uint8_t *src, size_t len,
-                            uint8_t *buffer, uint16_t reqlen) {
-    if (buffer == NULL || reqlen < len) {
-        return 0;
-    }
-    for (size_t i = 0; i < len; i++) {
-        buffer[i] = src[i];
-    }
-    return (uint16_t)len;
-}
-
 uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id,
                                hid_report_type_t report_type, uint8_t *buffer,
                                uint16_t reqlen) {
-    if (report_id != 0 || report_type != HID_REPORT_TYPE_INPUT) {
+    if (report_id != 0 || report_type != HID_REPORT_TYPE_INPUT ||
+        buffer == NULL) {
         return 0;
     }
+    const uint8_t *src = NULL;
+    size_t len = 0;
     switch (instance) {
     case HID_INSTANCE_KEYBOARD:
-        return copy_report(s_keyboard_report, sizeof(s_keyboard_report), buffer, reqlen);
+        src = s_keyboard_report;
+        len = sizeof(s_keyboard_report);
+        break;
     case HID_INSTANCE_MOUSE_REL:
-        return copy_report(s_mouse_rel_report, sizeof(s_mouse_rel_report), buffer, reqlen);
+        src = s_mouse_rel_report;
+        len = sizeof(s_mouse_rel_report);
+        break;
     case HID_INSTANCE_MOUSE_ABS:
-        return copy_report(s_mouse_abs_report, sizeof(s_mouse_abs_report), buffer, reqlen);
+        src = s_mouse_abs_report;
+        len = sizeof(s_mouse_abs_report);
+        break;
     default:
         return 0;
     }
+    if (reqlen < len) {
+        return 0;
+    }
+    portENTER_CRITICAL(&s_snapshot_lock);
+    for (size_t i = 0; i < len; i++) {
+        buffer[i] = src[i];
+    }
+    portEXIT_CRITICAL(&s_snapshot_lock);
+    return (uint16_t)len;
 }
 
 void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
@@ -141,7 +149,9 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
                            uint16_t bufsize) {
     if (instance == HID_INSTANCE_KEYBOARD && report_id == 0 &&
         report_type == HID_REPORT_TYPE_OUTPUT && buffer != NULL && bufsize >= 1) {
+        portENTER_CRITICAL(&s_snapshot_lock);
         s_leds = (uint8_t)(buffer[0] & 0x07);
+        portEXIT_CRITICAL(&s_snapshot_lock);
     }
 }
 
@@ -151,13 +161,15 @@ bool tud_hid_set_idle_cb(uint8_t instance, uint8_t idle_rate) {
     return true;
 }
 
-static void update_snapshot(volatile uint8_t *dst, const uint8_t *src, size_t len) {
+static void update_snapshot(uint8_t *dst, const uint8_t *src, size_t len) {
+    portENTER_CRITICAL(&s_snapshot_lock);
     for (size_t i = 0; i < len; i++) {
         dst[i] = src[i];
     }
+    portEXIT_CRITICAL(&s_snapshot_lock);
 }
 
-static bool send_one_report(uint8_t instance, volatile uint8_t *snapshot,
+static bool send_one_report(uint8_t instance, uint8_t *snapshot,
                             const uint8_t *report, size_t len) {
     TickType_t start = xTaskGetTickCount();
     while (!tud_hid_n_ready(instance)) {
@@ -179,30 +191,38 @@ bool hid_tinyusb_send_reports(const ch9329_reports_t *reports) {
     if (!hid_tinyusb_usb_ready()) {
         return false;
     }
+    bool ok = true;
     if (reports->keyboard &&
         !send_one_report(HID_INSTANCE_KEYBOARD, s_keyboard_report,
                          reports->keyboard_report, sizeof(reports->keyboard_report))) {
-        return false;
+        ok = false;
     }
     if (reports->mouse_rel &&
         !send_one_report(HID_INSTANCE_MOUSE_REL, s_mouse_rel_report,
                          reports->mouse_rel_report, sizeof(reports->mouse_rel_report))) {
-        return false;
+        ok = false;
     }
     if (reports->mouse_abs &&
         !send_one_report(HID_INSTANCE_MOUSE_ABS, s_mouse_abs_report,
                          reports->mouse_abs_report, sizeof(reports->mouse_abs_report))) {
-        return false;
+        ok = false;
     }
-    return true;
+    return ok;
 }
 
 bool hid_tinyusb_usb_ready(void) {
     return tud_mounted() && !tud_suspended();
 }
 
+bool hid_tinyusb_target_sleeping(void) {
+    return tud_suspended();
+}
+
 uint8_t hid_tinyusb_get_leds(void) {
-    return s_leds;
+    portENTER_CRITICAL(&s_snapshot_lock);
+    uint8_t leds = s_leds;
+    portEXIT_CRITICAL(&s_snapshot_lock);
+    return leds;
 }
 
 bool hid_tinyusb_take_reset_event(void) {
@@ -214,10 +234,12 @@ bool hid_tinyusb_take_reset_event(void) {
 }
 
 void hid_tinyusb_reset_snapshots(void) {
-    memset((void *)s_keyboard_report, 0, sizeof(s_keyboard_report));
-    memset((void *)s_mouse_rel_report, 0, sizeof(s_mouse_rel_report));
-    memset((void *)s_mouse_abs_report, 0, sizeof(s_mouse_abs_report));
+    portENTER_CRITICAL(&s_snapshot_lock);
+    memset(s_keyboard_report, 0, sizeof(s_keyboard_report));
+    memset(s_mouse_rel_report, 0, sizeof(s_mouse_rel_report));
+    memset(s_mouse_abs_report, 0, sizeof(s_mouse_abs_report));
     s_leds = 0;
+    portEXIT_CRITICAL(&s_snapshot_lock);
 }
 
 void hid_tinyusb_install(void) {

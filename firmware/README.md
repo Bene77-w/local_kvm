@@ -1,10 +1,10 @@
 # ESP32-S3-Firmware: CH9329-Brücke
 
-Die Firmware läuft auf einem ESP32-S3 und macht aus dem HDMI-Capture-Stick
-und dem UART-Anschluss ein USB-HID-Gerät für das Zielgerät. Sie spricht
-hostseitig das WCH-CH9329-Protokoll über den `COM`-Port (QinHeng-UART-Brücke,
-9600 Baud 8N1) und meldet sich zielseitig als Composite-Gerät mit drei
-HID-Interfaces an:
+Die Firmware läuft auf einem ESP32-S3 und stellt am Zielgerät ein
+USB-HID-Gerät bereit. Sie nimmt hostseitig Befehle im WCH-CH9329-Protokoll
+über den `COM`-Port (QinHeng-UART-Brücke, 9600 Baud 8N1) entgegen und meldet
+sich zielseitig als Composite-Gerät mit drei HID-Interfaces an (den
+HDMI-Capture-Stick bedient der Vermittler auf dem Host, nicht die Firmware):
 
 | Interface | Funktion | Klasse/Subklasse/Protokoll | Endpoint | Report |
 |---|---|---|---|---|
@@ -21,7 +21,8 @@ ist das CH9329-Protokoll (siehe Spec #7).
 
 - `0x01` GET_INFO: Antwort `0x81` mit Version `0x31`, USB-Status
   (`01` = vom Ziel erkannt), Tastatur-LEDs (Bit 0 Num, Bit 1 Caps,
-  Bit 2 Scroll), Schlafstatus `00` und reservierten Nullen.
+  Bit 2 Scroll), Schlafstatus (`03` bei USB-Suspend des Ziels, sonst `00`)
+  und reservierten Nullen.
 - `0x02` Tastatur: 8-Byte-Boot-Report, wird an Interface 0 gesendet.
 - `0x03` Medientasten: Payload wird nach WCH-Format geprüft (4 Bytes mit
   Typ `02` oder 2 Bytes mit Typ `01`). Der MVP hat kein
