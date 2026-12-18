@@ -11,7 +11,18 @@ exklusiv; öffne niemals selbst `/dev/video*` oder `/dev/tty*`. Nutze nur die
 CLI (im Repo `vermittler/bin/crashcart`, im PATH ggf. `crashcart`). Jeder
 Befehl gibt JSON aus (auch Syntaxfehler) und liefert Exit-Codes: `0` Erfolg,
 `1` interner Fehler, `2` ungültige Eingabe, `3` Timeout, `4`
-Hardware-/Capture-/Gerätefehler, `5` anderer steuernder Agent aktiv.
+Hardware-/Capture-/Gerätefehler, `5` anderer steuernder Agent aktiv, `6`
+Screenshot veraltet (`stale`), `7` abgebrochen (`cancelled`), `130` per
+Strg+C abgebrochen.
+
+Vor der ersten Eingabe `export CRASHCART_CONTROLLER=<eindeutige Kennung>`
+setzen (z. B. Thread-Name). Ohne Kennung lehnt der Vermittler jede Eingabe
+mit Exit-Code 2 ab; `screenshot`, `wait` und `info` gehen auch ohne.
+
+Fehlt dir eine Funktion, schreibe keine eigenen Skripte gegen den seriellen
+Port oder `ustreamer` und beende den Vermittler nicht (`crashcart stop`
+schaltet den Capture-Stream ab, ohne Stream meldet der Stick kein HDMI und
+das Ziel zeigt kein Bild). Melde die Lücke stattdessen dem Betreiber.
 
 ## Arbeitsregel
 
@@ -30,6 +41,11 @@ Platzhalter-Frame). Die gelieferte Breite ist höchstens 1280 px,
 Seitenverhältnis bleibt erhalten (1920×1080 → 1280×720). Klick- und
 Drag-Koordinaten gelten genau im Raum dieses zuletzt gelieferten
 Screenshots; ein Klick auf Pixel `(x, y)` trifft dieselbe Stelle am Ziel.
+Vor jedem Koordinatenbefehl prüft der Vermittler, ob der Bildschirm noch so
+aussieht wie dieser Screenshot. Hat er sich geändert (anderes Fenster,
+Bildschirmschoner, Auflösungswechsel), bricht der Befehl mit Exit-Code 6
+ab, ohne die Maus zu bewegen: dann neuen `screenshot` holen und die
+Koordinate neu bestimmen, nie dieselbe Koordinate wiederholen.
 
 ## Befehle
 
@@ -65,12 +81,16 @@ crashcart layout           # aktuelles Layout abfragen
 - `key` sendet eine Taste oder Kombination (`ctrl+alt+Delete`, `F2`,
   `Enter`/`Return`, `Esc`, `Tab`, `Backspace`, `Delete`, Pfeile, `F1`–`F12`,
   `ctrl+c`, …) und gibt sie sicher wieder frei.
+- `key --hold <s>` hält eine Taste beliebig lange; der Vermittler frischt
+  den Zustand auf, sodass auch Halten über 2 s funktioniert.
 - `repeat` drückt eine Taste über einen Zeitraum wiederholt (Boot-Fenster).
   Für NUC/BIOS-Setup üblicherweise `repeat F2 --duration 10 --interval 0.15`,
   fürs Bootmenü `repeat F10 --duration 10 --interval 0.15`. Danach
   `wait stable` und `screenshot`. Transiente CH9329-Fehler `E6` (z. B.
   während der USB-Reenummerierung beim Neustart) werden übersprungen; die
-  Antwort nennt `count` erfolgreiche und `failed` übersprungene Versuche.
+  Antwort nennt `count` Drücke mit bestätigter Freigabe und `failed`
+  übersprungene Versuche. Lässt sich die Taste am Ende nicht freigeben,
+  endet `repeat` mit Exit-Code 4: dann `release` und `info` prüfen.
 - `type` tippt Text im aktuellen bzw. angegebenen Layout und schaltet das
   Sitzungslayout bei `--layout` um. Layout `us` ist Standard; Layout `de`
   unterstützt `ä ö ü ß Ä Ö Ü`, `€`, `@`, `^`, backtick, `|` usw. Sobald im
@@ -97,7 +117,9 @@ crashcart drag 100 100 500 300 --duration 0.4
 ```
 
 - Absolute Koordinaten gelten im zuletzt ausgelieferten Screenshot
-  (siehe oben). `click`/`double-click`/`right-click`/`drag` nutzen die
+  (siehe oben). Ohne vorherigen `screenshot` lehnt der Vermittler sie ab.
+  Ein dunkler Bildschirm (Standby, Bildschirmschoner) wird mit
+  `key Shift` oder `rmove 1 0` geweckt, nicht mit einem Klick. `click`/`double-click`/`right-click`/`drag` nutzen die
   absolute Maus für Linux-Desktop und Installer.
 - `scroll` nutzt die zuletzt gesetzte absolute Mausposition (anfangs
   Bildmitte) und scrollt an dieser Stelle.
@@ -124,7 +146,8 @@ crashcart release-controller
 ```
 
 - `release` gibt alle Tastatur- und Maustasten frei. Der Vermittler versucht
-  das auch bei jedem Fehler und Abbruch; trotzdem am Ende und nach
+  das auch bei jedem Fehler und Abbruch (auch Strg+C oder Client-Timeout
+  während `type`, `repeat` oder `--hold`); trotzdem am Ende und nach
   Fehlermeldungen `release` aufrufen.
 - `info` liefert Firmware-Version, Ziel-USB-Status (`usb_ready`),
   Tastatur-LEDs, Schlafstatus, aktuelles Layout und letzte Screenshotgröße.
@@ -143,6 +166,19 @@ crashcart release-controller
 3. `wait stable` (Signalwechsel abwarten), dann `screenshot`. Im BIOS
    Tastatur bevorzugen; wenn Maus nötig, nur relative Maus (`rmove`/`rclick`).
 4. Nach jeder Aktion wieder `wait change`/`screenshot`.
+5. Setup **ohne Speichern** verlassen, wenn nichts geändert werden sollte.
+   Intel Visual BIOS (NUC): `key Escape`, `screenshot`, den Dialog lesen
+   und die Taste wählen, die laut Dialogtext **ohne Speichern** verlässt.
+   `F10` speichert immer. Den Dialog nie ungelesen mit `Return` bestätigen.
+
+## Dialoge und Menüs
+
+- Jeden Dialog vor der Antwort per `screenshot` lesen. Nie blind `Return`,
+  `y` oder `Escape` senden: Die vorausgewählte Schaltfläche ist oft
+  „Speichern“, „Herunterfahren“ oder „Bereitschaft“.
+- Menüpunkte im Ausschaltmenü (Herunterfahren, Neu starten, Bereitschaft,
+  Abmelden) nur nach Freigabe auswählen; vor dem Klick per Screenshot
+  prüfen, welcher Punkt unter der Koordinate liegt.
 
 ## Sicherheitsregeln für destruktive Aktionen
 
@@ -158,5 +194,8 @@ Datenträgern und das Bestätigen des Installationsziels.
   die Freigabe nur einem bestimmten USB-Zielstick gilt.
 - Human-in-the-loop-Aktionen (Sticks umstecken, Ein-/Ausschalten) nicht
   selbst simulieren; auf den Menschen warten.
+- Neustart, Herunterfahren und Standby des Ziels brauchen eine eigene
+  Freigabe **pro Vorgang**. Eine frühere Freigabe gilt nicht für den
+  nächsten Neustart; das Ziel kann produktive Dienste hosten.
 - Bei unerwartetem Dialog, Fehlermeldung oder Timeout: keine Eingaben
   wiederholen, `release` ausführen und Zustand mit `screenshot` prüfen.

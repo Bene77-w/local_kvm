@@ -12,15 +12,23 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   Unix-Socket an den Daemon und startet ihn bei Bedarf automatisch. Jede
   Antwort ist ein JSON-Objekt (auch bei Syntaxfehlern); Exit-Codes: `0`
   Erfolg, `1` interner Fehler, `2` ungültige Eingabe, `3` Timeout, `4`
-  Hardware-/Capture-/Gerätefehler, `5` anderer steuernder Agent aktiv.
+  Hardware-/Capture-/Gerätefehler, `5` anderer steuernder Agent aktiv, `6`
+  Screenshot veraltet (neuen holen), `7` abgebrochen. Gleichzeitige
+  Erstaufrufe starten den Daemon nur einmal.
+- **Not-Aus:** Bricht der Client ab (Strg+C, Timeout), bemerkt der Daemon
+  die getrennte Verbindung, beendet die laufende Eingabe und gibt alles frei.
 - **Daemon** (`crashcart_mediator/daemon.py`) verarbeitet Anfragen
   nacheinander (Serialisierung), hält eine Steuerungs-Lease (300 s ohne
   Aktivität) für höchstens einen aktiven Agenten und gibt bei Fehlern sowie
-  beim Beenden alle Tasten und Maustasten frei.
+  beim Beenden alle Tasten und Maustasten frei. Eingaben brauchen eine
+  Agentenkennung (`CRASHCART_CONTROLLER`), Lesebefehle nicht. `ustreamer`
+  und Vorschau enden mit dem Daemon, auch wenn er hart beendet wird.
 - **Capture** (`crashcart_mediator/capture.py`) startet `ustreamer`
   (`--format=MJPEG --resolution=1920x1080 --desired-fps=30`) auf
   `127.0.0.1:8080` und holt Snapshots per HTTP. Platzhalter-Frames
-  (schwarz/grün) werden verworfen und nie als Screenshot ausgeliefert.
+  (schwarz/grün/„NO SIGNAL“) und Bilder, die `ustreamer` als offline meldet
+  (`X-UStreamer-Online: false`), werden verworfen und nie als Screenshot
+  ausgeliefert.
 - **MS2109-Capture-Stick:** Der Stick meldet HPD/EDID am HDMI-Eingang nur,
   solange ein UVC-Videostream geöffnet ist; ohne aktiven Stream bleibt er
   für die Grafikquelle `disconnected` und liefert schwarze Frames. Deshalb
@@ -37,11 +45,21 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   9600 Baud 8N1. Die Firmware versteht `0x01`, `0x02`, `0x04`, `0x05`;
   Fehlerstatus E1–E6 werden als Hardwarefehler gemeldet. `repeat`
   überspringt transiente `E6`-Antworten während der USB-Reenummerierung
-  beim Neustart und meldet `count`/`failed`; ohne einen erfolgreichen
-  Tastendruck schlägt der Befehl fehl.
+  beim Neustart und meldet `count`/`failed`; gezählt wird nur ein Druck mit
+  bestätigter Freigabe. Ohne einen erfolgreichen Tastendruck oder ohne
+  bestätigte Freigabe schlägt der Befehl fehl. Antworten werden am Header
+  `57 AB` und der Prüfsumme neu synchronisiert, Störbytes und verspätete
+  Antworten übersprungen.
+- **Halten:** `--hold` über 0,5 s sendet den gedrückten Zustand alle 0,5 s
+  erneut, damit der Freigabe-Watchdog der Firmware (2 s) nicht vorzeitig
+  loslässt.
 - **Bild/Geometrie** (`image_ops.py`, `geometry.py`) skaliert Screenshots
   auf höchstens 1280 px Breite (1920×1080 → 1280×720) und rechnet
   Klick-Koordinaten aus dem ausgelieferten Screenshot auf CH9329 0…4095 um.
+  Koordinatenbefehle (`move`, `click`, `double-click`, `right-click`,
+  `drag`) prüfen vorher, ob der Bildschirm noch dem Screenshot entspricht
+  (Auflösung gleich, höchstens 0,3 % veränderte Bildfelder bei 128×72);
+  sonst Exit-Code `6`. `wait` ändert die Klick-Geometrie nicht.
 - **Tastatur** (`keyboard.py`) enthält US- und DE-Layouts; das Layout ist
   Sitzungszustand und wird über `layout` bzw. `type --layout` umgeschaltet.
 
@@ -67,7 +85,7 @@ Konfiguration über Umgebungsvariablen (Standardwerte in Klammern):
 - `CRASHCART_CAPTURE_DEVICE`
   (`/dev/v4l/by-id/usb-MACROSILICON_USB_Video-video-index0`)
 - `CRASHCART_USTREAMER` (`ustreamer`), `CRASHCART_USTREAMER_PORT` (`8080`)
-- `CRASHCART_CONTROLLER` (`default`)
+- `CRASHCART_CONTROLLER` (kein Standard; Pflicht für Eingaben)
 - `CRASHCART_PREVIEW` (automatisch bei gesetztem `DISPLAY` oder
   `WAYLAND_DISPLAY`; `0` deaktiviert das Vorschaufenster)
 
