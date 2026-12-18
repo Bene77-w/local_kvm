@@ -36,15 +36,19 @@ ist das CH9329-Protokoll (siehe Spec #7).
   Interface 1; das Wheel-Byte wird ignoriert, weil die 3-Byte-Boot-Maus
   kein Rad hat. Scrollen läuft über `0x04` (absolute Maus).
 - Weitere CH9329-Befehle für Host-Kompatibilität: `0x08` GET_PARA_CFG
-  liefert die dokumentierten Standardwerte (50 Bytes), `0x09`, `0x0A`,
-  `0x0B`, `0x0C` und `0x0F` werden mit Standardwerten quittiert bzw. mit
-  einer leeren String-Antwort beantwortet. Unbekannte Befehle ergeben `E3`.
+  liefert die festen Standardwerte (50 Bytes), `0x0A` eine leere
+  String-Antwort, `0x0C` (Standardwerte setzen) wird quittiert. Die
+  Einstellungen sind fest, daher lehnt die Firmware `0x09` (Parameter
+  schreiben), `0x0B` (USB-String schreiben) und `0x0F` (Reset) mit `E6` ab.
+  Unbekannte Befehle ergeben `E3`.
 - Fehlerantworten: falscher Header `E2`, unvollständiges Frame `E1`,
   falsche Prüfsumme `E4`, ungültige Länge/Parameter `E5`, Ausführung
   fehlgeschlagen (z. B. Ziel-USB nicht bereit) `E6`. Jede Antwort hat
   `CMD | 0x80` (Erfolg) bzw. `CMD | 0xC0` (Fehler), `LEN = 01` und ein
   Statusbyte.
-- Ein Frame endet nach 3 ms ohne weiteres Byte.
+- Ein Frame endet, sobald die im Längenbyte angegebene Länge erreicht ist;
+  direkt aufeinanderfolgende Frames werden so einzeln verarbeitet. Alles
+  andere (Müll, abgeschnittene Frames) endet nach 3 ms ohne weiteres Byte.
 - **Freigabe-Watchdog:** Sind Tasten oder Maustasten gedrückt und kommt
   2 s lang kein gültiges Frame, sendet die Firmware leere Reports an alle
   drei Interfaces. Ein gültiger Frame setzt den Timer zurück; der Host

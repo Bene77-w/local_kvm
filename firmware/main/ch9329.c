@@ -309,8 +309,8 @@ static void handle_parsed_frame(const parsed_frame_t *frame, ch9329_state_t *sta
         if (frame->len != CH9329_PARA_CFG_LEN) {
             set_error(out, CH9329_STATUS_ERR_PARA);
         } else {
-            /* Parameter changes are not persisted; fixed defaults are used. */
-            set_success(out);
+            /* Settings are fixed; report that the change was not applied. */
+            set_error(out, CH9329_STATUS_ERR_OPERATE);
         }
         break;
     case CH9329_CMD_GET_USB_STRING:
@@ -321,11 +321,16 @@ static void handle_parsed_frame(const parsed_frame_t *frame, ch9329_state_t *sta
             frame->len != (size_t)frame->data[1] + 2) {
             set_error(out, CH9329_STATUS_ERR_PARA);
         } else {
-            set_success(out);
+            set_error(out, CH9329_STATUS_ERR_OPERATE);
         }
         break;
-    case CH9329_CMD_SET_DEFAULT_CFG:
     case CH9329_CMD_RESET:
+        /* A software reset would drop the target's USB connection; refuse it. */
+        set_error(out, frame->len != 0 ? CH9329_STATUS_ERR_PARA
+                                       : CH9329_STATUS_ERR_OPERATE);
+        break;
+    case CH9329_CMD_SET_DEFAULT_CFG:
+        /* The fixed settings are the defaults, so restoring them succeeds. */
         if (frame->len != 0) {
             set_error(out, CH9329_STATUS_ERR_PARA);
         } else {
@@ -340,6 +345,23 @@ static void handle_parsed_frame(const parsed_frame_t *frame, ch9329_state_t *sta
 
 void ch9329_state_init(ch9329_state_t *state) {
     memset(state, 0, sizeof(*state));
+}
+
+void ch9329_rx_init(ch9329_rx_t *rx) {
+    memset(rx, 0, sizeof(*rx));
+}
+
+bool ch9329_rx_push(ch9329_rx_t *rx, uint8_t byte) {
+    if (rx->len >= sizeof(rx->buf)) {
+        rx->overflow = true;
+        return false;
+    }
+    rx->buf[rx->len++] = byte;
+    if (rx->len < 5 || rx->buf[0] != CH9329_HEAD_0 || rx->buf[1] != CH9329_HEAD_1 ||
+        rx->buf[4] > CH9329_MAX_DATA) {
+        return false;
+    }
+    return rx->len == 6u + (size_t)rx->buf[4];
 }
 
 void ch9329_process(ch9329_state_t *state, const uint8_t *buf, size_t len,

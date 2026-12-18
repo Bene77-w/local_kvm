@@ -295,16 +295,16 @@ static int test_para_cfg_and_other_commands(void) {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x9D,
     };
-    const uint8_t ack_set_para[] = {0x57, 0xAB, 0x00, 0x89, 0x01, 0x00, 0x8C};
+    const uint8_t refuse_set_para[] = {0x57, 0xAB, 0x00, 0xC9, 0x01, 0xE6, 0xB2};
     const uint8_t get_default[] = {0x57, 0xAB, 0x00, 0x0C, 0x00, 0x0E};
     const uint8_t ack_default[] = {0x57, 0xAB, 0x00, 0x8C, 0x01, 0x00, 0x8F};
     const uint8_t get_string_ok[] = {0x57, 0xAB, 0x00, 0x0A, 0x01, 0x00, 0x0D};
     const uint8_t get_string_response[] = {0x57, 0xAB, 0x00, 0x8A, 0x02, 0x00, 0x00, 0x8E};
     const uint8_t set_string[] = {0x57, 0xAB, 0x00, 0x0B, 0x05, 0x01, 0x03, 0x41,
                                   0x42, 0x43, 0xDC};
-    const uint8_t ack_set_string[] = {0x57, 0xAB, 0x00, 0x8B, 0x01, 0x00, 0x8E};
+    const uint8_t refuse_set_string[] = {0x57, 0xAB, 0x00, 0xCB, 0x01, 0xE6, 0xB4};
     const uint8_t reset[] = {0x57, 0xAB, 0x00, 0x0F, 0x00, 0x11};
-    const uint8_t ack_reset[] = {0x57, 0xAB, 0x00, 0x8F, 0x01, 0x00, 0x92};
+    const uint8_t refuse_reset[] = {0x57, 0xAB, 0x00, 0xCF, 0x01, 0xE6, 0xB8};
     const uint8_t get_string_bad_type[] = {0x57, 0xAB, 0x00, 0x0A, 0x01, 0x03, 0x10};
     ch9329_state_t state;
     ch9329_state_init(&state);
@@ -315,7 +315,8 @@ static int test_para_cfg_and_other_commands(void) {
     CHECK(memcmp(ch9329_default_para_cfg(), &get_para_response[5], 50) == 0);
 
     ch9329_process(&state, set_para, sizeof(set_para), &outcome);
-    CHECK(check_response(&outcome, ack_set_para, sizeof(ack_set_para)) == 0);
+    /* Settings are fixed; a write the firmware cannot apply must not report success. */
+    CHECK(check_response(&outcome, refuse_set_para, sizeof(refuse_set_para)) == 0);
 
     ch9329_process(&state, get_default, sizeof(get_default), &outcome);
     CHECK(check_response(&outcome, ack_default, sizeof(ack_default)) == 0);
@@ -324,15 +325,60 @@ static int test_para_cfg_and_other_commands(void) {
     CHECK(check_response(&outcome, get_string_response, sizeof(get_string_response)) == 0);
 
     ch9329_process(&state, set_string, sizeof(set_string), &outcome);
-    CHECK(check_response(&outcome, ack_set_string, sizeof(ack_set_string)) == 0);
+    CHECK(check_response(&outcome, refuse_set_string, sizeof(refuse_set_string)) == 0);
 
     ch9329_process(&state, reset, sizeof(reset), &outcome);
-    CHECK(check_response(&outcome, ack_reset, sizeof(ack_reset)) == 0);
+    CHECK(check_response(&outcome, refuse_reset, sizeof(refuse_reset)) == 0);
 
     ch9329_process(&state, get_string_bad_type, sizeof(get_string_bad_type), &outcome);
     CHECK(outcome.response[3] == 0xCA);
     CHECK(outcome.response[4] == 1);
     CHECK(outcome.response[5] == CH9329_STATUS_ERR_PARA);
+    return 0;
+}
+
+static int test_back_to_back_frames_are_split_by_length(void) {
+    /* Two requests sent within the UART idle timeout arrive as one burst. */
+    const uint8_t press[] = {0x57, 0xAB, 0x00, 0x02, 0x08, 0x00, 0x00,
+                             0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10};
+    const uint8_t info[] = {0x57, 0xAB, 0x00, 0x01, 0x00, 0x03};
+    uint8_t burst[sizeof(press) + sizeof(info)];
+    memcpy(burst, press, sizeof(press));
+    memcpy(burst + sizeof(press), info, sizeof(info));
+
+    ch9329_state_t state;
+    ch9329_state_init(&state);
+    state.usb_ready = true;
+    ch9329_rx_t rx;
+    ch9329_rx_init(&rx);
+    uint8_t answered[2] = {0};
+    size_t answers = 0;
+    for (size_t i = 0; i < sizeof(burst); i++) {
+        if (ch9329_rx_push(&rx, burst[i])) {
+            ch9329_outcome_t outcome;
+            ch9329_process(&state, rx.buf, rx.len, &outcome);
+            CHECK(answers < 2);
+            answered[answers++] = outcome.response[3];
+            ch9329_rx_init(&rx);
+        }
+    }
+    CHECK(answers == 2);
+    CHECK(answered[0] == 0x82);
+    CHECK(answered[1] == 0x81);
+    CHECK(rx.len == 0);
+    return 0;
+}
+
+static int test_garbage_waits_for_idle_gap(void) {
+    /* Bytes without a frame header never complete by length; the idle gap ends them. */
+    const uint8_t garbage[] = {0x00, 0x13, 0x57, 0x00};
+    ch9329_rx_t rx;
+    ch9329_rx_init(&rx);
+    for (size_t i = 0; i < sizeof(garbage); i++) {
+        CHECK(!ch9329_rx_push(&rx, garbage[i]));
+    }
+    CHECK(rx.len == sizeof(garbage));
+    CHECK(!rx.overflow);
     return 0;
 }
 
@@ -405,6 +451,8 @@ int main(void) {
         {"para cfg and other commands", test_para_cfg_and_other_commands},
         {"release all", test_release_all},
         {"scaling", test_scaling},
+        {"back-to-back frames are split by length", test_back_to_back_frames_are_split_by_length},
+        {"garbage waits for idle gap", test_garbage_waits_for_idle_gap},
     };
     int failures = 0;
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {

@@ -75,7 +75,8 @@ static uint8_t s_keyboard_report[8];
 static uint8_t s_mouse_rel_report[3];
 static uint8_t s_mouse_abs_report[7];
 static uint8_t s_leds;
-static volatile bool s_reset_event;
+/* Set by the TinyUSB task, taken by the UART task; accessed atomically. */
+static bool s_reset_event;
 
 static void device_event_cb(tinyusb_event_t *event, void *arg) {
     (void)arg;
@@ -88,7 +89,7 @@ static void device_event_cb(tinyusb_event_t *event, void *arg) {
 #ifdef CONFIG_TINYUSB_RESUME_CALLBACK
     case TINYUSB_EVENT_RESUMED:
 #endif
-        s_reset_event = true;
+        __atomic_store_n(&s_reset_event, true, __ATOMIC_RELEASE);
         break;
     default:
         break;
@@ -226,11 +227,7 @@ uint8_t hid_tinyusb_get_leds(void) {
 }
 
 bool hid_tinyusb_take_reset_event(void) {
-    if (!s_reset_event) {
-        return false;
-    }
-    s_reset_event = false;
-    return true;
+    return __atomic_exchange_n(&s_reset_event, false, __ATOMIC_ACQ_REL);
 }
 
 void hid_tinyusb_reset_snapshots(void) {

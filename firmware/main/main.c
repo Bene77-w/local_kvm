@@ -18,7 +18,6 @@
 #define UART_RX_BUFFER_SIZE 256
 
 #define FRAME_GAP_MS 3
-#define RX_FRAME_BUFFER_SIZE 128
 #define UART_TX_TIMEOUT_MS 100
 
 static void uart_init(void) {
@@ -73,8 +72,8 @@ static void process_frame(const uint8_t *frame, size_t len,
     send_response(&outcome);
 }
 
-static void send_overflow_error(const uint8_t *frame, size_t len) {
-    uint8_t request_cmd = len >= 4 ? frame[3] : 0;
+static void send_overflow_error(const ch9329_rx_t *rx) {
+    uint8_t request_cmd = rx->len >= 4 ? rx->buf[3] : 0;
     ch9329_outcome_t outcome;
     memset(&outcome, 0, sizeof(outcome));
     outcome.response_len = ch9329_encode_error_response(
@@ -101,9 +100,9 @@ void app_main(void) {
     hid_tinyusb_install();
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
 
-    uint8_t frame_buffer[RX_FRAME_BUFFER_SIZE];
-    size_t frame_len = 0;
-    bool rx_overflow = false;
+    ch9329_rx_t rx;
+    ch9329_rx_init(&rx);
+    bool neutral_reports_pending = false;
     int64_t last_valid_frame_us = esp_timer_get_time();
 
     while (true) {
@@ -120,29 +119,29 @@ void app_main(void) {
             state.sleeping = hid_tinyusb_target_sleeping();
             state.leds = hid_tinyusb_get_leds();
             last_valid_frame_us = esp_timer_get_time();
-            if (state.usb_ready) {
-                (void)release_all_state(&state);
-            }
+            /* After resume the host may still hold old key states. */
+            neutral_reports_pending = true;
+        }
+        if (neutral_reports_pending && state.usb_ready &&
+            release_all_state(&state)) {
+            neutral_reports_pending = false;
         }
 
         uint8_t byte;
         int read = uart_read_bytes(UART_PORT, &byte, 1,
                                    pdMS_TO_TICKS(FRAME_GAP_MS));
         if (read > 0) {
-            if (frame_len < sizeof(frame_buffer)) {
-                frame_buffer[frame_len++] = byte;
-            } else {
-                rx_overflow = true;
+            if (ch9329_rx_push(&rx, byte)) {
+                process_frame(rx.buf, rx.len, &state, &last_valid_frame_us);
+                ch9329_rx_init(&rx);
             }
-        } else if (frame_len > 0) {
-            if (rx_overflow) {
-                send_overflow_error(frame_buffer, frame_len);
+        } else if (rx.len > 0) {
+            if (rx.overflow) {
+                send_overflow_error(&rx);
             } else {
-                process_frame(frame_buffer, frame_len, &state,
-                              &last_valid_frame_us);
+                process_frame(rx.buf, rx.len, &state, &last_valid_frame_us);
             }
-            frame_len = 0;
-            rx_overflow = false;
+            ch9329_rx_init(&rx);
         }
 
         int64_t now = esp_timer_get_time();

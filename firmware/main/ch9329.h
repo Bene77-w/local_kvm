@@ -9,6 +9,7 @@
 #define CH9329_MAX_FRAME (6 + CH9329_MAX_DATA)
 #define CH9329_PARA_CFG_LEN 50
 #define CH9329_LINK_WATCHDOG_TIMEOUT_US (2LL * 1000LL * 1000LL)
+#define CH9329_RX_BUFFER_SIZE 128
 
 typedef enum {
     CH9329_CMD_GET_INFO = 0x01,
@@ -62,7 +63,22 @@ typedef struct {
     uint8_t request_cmd;
 } ch9329_outcome_t;
 
+/* Collects received UART bytes until a frame is complete or the line goes idle. */
+typedef struct {
+    uint8_t buf[CH9329_RX_BUFFER_SIZE];
+    size_t len;
+    bool overflow;
+} ch9329_rx_t;
+
 void ch9329_state_init(ch9329_state_t *state);
+
+void ch9329_rx_init(ch9329_rx_t *rx);
+/*
+ * Appends one byte. Returns true once buf holds a frame whose length field is
+ * satisfied, so frames sent back to back are processed one by one. Anything
+ * else (garbage, truncated frames, overflow) is finished by the idle gap.
+ */
+bool ch9329_rx_push(ch9329_rx_t *rx, uint8_t byte);
 
 uint8_t ch9329_checksum(const uint8_t *buf, size_t len);
 size_t ch9329_encode_frame(uint8_t *out, uint8_t addr, uint8_t cmd,
@@ -74,7 +90,7 @@ size_t ch9329_encode_error_response(uint8_t *out, uint8_t request_cmd,
 uint16_t ch9329_scale_abs(uint16_t value_0_to_4095);
 
 /*
- * Processes one complete frame received before the 3 ms inter-byte timeout.
+ * Processes one received frame (complete by length or ended by the idle gap).
  * out->response always holds the frame to send back (response_len > 0 for
  * every non-empty input). out->reports tells the HID layer which reports to
  * send before the success response. out->valid_frame is true when the input
