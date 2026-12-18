@@ -46,10 +46,35 @@ class MediatorInputTests(unittest.TestCase):
     def test_repeat_keys(self):
         result = self.mediator.repeat("F2", duration=0.08, interval=0.01, hold=0)
         self.assertGreaterEqual(result["count"], 1)
+        self.assertEqual(result["failed"], 0)
         self.assertEqual(len(self.port.keyboard_reports), result["count"] * 2)
         for index in range(0, len(self.port.keyboard_reports), 2):
             self.assertEqual(self.port.keyboard_reports[index][2], 0x3B)
             self.assertEqual(self.port.keyboard_reports[index + 1], bytes(8))
+
+    def test_repeat_skips_transient_e6(self):
+        remaining = {"count": 2}
+
+        def transient_e6(cmd, payload):
+            if cmd == CMD_KB_GENERAL and payload != bytes(8) and remaining["count"] > 0:
+                remaining["count"] -= 1
+                return True
+            return False
+
+        self.port.e6_when = transient_e6
+        result = self.mediator.repeat("F2", duration=0.08, interval=0.005, hold=0)
+        self.assertGreaterEqual(result["count"], 1)
+        self.assertEqual(result["failed"], 2)
+        self.assertEqual(remaining["count"], 0)
+        self.assertEqual(len(self.port.keyboard_reports), result["count"] * 2)
+        self.assertEqual(self.port.keyboard_reports[0][2], 0x3B)
+
+    def test_repeat_fails_if_no_attempt_succeeds(self):
+        self.port.usb_ready = False
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.repeat("F2", duration=0.02, interval=0.005, hold=0)
+        self.assertEqual(ctx.exception.kind, "hardware")
+        self.assertIn("0xE6", str(ctx.exception))
 
     def test_type_text_switches_layout_in_session(self):
         self.mediator.type_text("yz", layout="us", hold=0)

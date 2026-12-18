@@ -19,7 +19,7 @@ from .geometry import (
 )
 from .image_ops import difference_ratio, image_signature, is_placeholder, scale_for_agent
 from .keyboard import char_chords, get_layout, parse_key_spec
-from .protocol import Ch9329Error
+from .protocol import Ch9329Error, Ch9329StatusError
 from .serial_port import Ch9329Client
 
 BUTTON_BITS = {"left": 0x01, "right": 0x02, "middle": 0x04}
@@ -223,6 +223,12 @@ class Mediator:
             self._press_and_release(modifiers, keys, hold)
         return {"spec": spec, "modifiers": modifiers, "keys": keys}
 
+    @staticmethod
+    def _is_transient_e6(exc: MediatorError) -> bool:
+        """CH9329 meldet 0xE6, während das Ziel-USB beim Neustart enummeriert."""
+        cause = exc.__cause__
+        return isinstance(cause, Ch9329StatusError) and cause.status == 0xE6
+
     def repeat(
         self,
         spec: str,
@@ -238,16 +244,26 @@ class Mediator:
         interval = _finite_number(interval, "interval")
         hold = _finite_number(hold, "hold")
         count = 0
+        failed = 0
+        last_error: MediatorError | None = None
         deadline = time.monotonic() + duration
         with self._guard():
             while True:
-                self._press_and_release(modifiers, keys, hold)
-                count += 1
+                try:
+                    self._press_and_release(modifiers, keys, hold)
+                    count += 1
+                except MediatorError as exc:
+                    if not self._is_transient_e6(exc):
+                        raise
+                    failed += 1
+                    last_error = exc
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
                 time.sleep(min(interval, remaining))
-        return {"spec": spec, "count": count}
+        if count == 0 and last_error is not None:
+            raise last_error
+        return {"spec": spec, "count": count, "failed": failed}
 
     def type_text(
         self,

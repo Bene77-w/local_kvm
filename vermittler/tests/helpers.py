@@ -39,6 +39,7 @@ class FakeCh9329ComPort:
         self.rel_reports: list[bytes] = []
         self._response = bytearray()
         self.fail_when: Callable[[int, bytes], bool] | None = None
+        self.e6_when: Callable[[int, bytes], bool] | None = None
         self.closed = False
 
     def write(self, data: bytes) -> None:
@@ -49,6 +50,9 @@ class FakeCh9329ComPort:
         if self.fail_when is not None and self.fail_when(cmd, payload):
             raise Ch9329ProtocolError("injizierter Transportfehler")
         self.parsed_commands.append((cmd, payload))
+        if self.e6_when is not None and self.e6_when(cmd, payload):
+            self._response.extend(encode_frame(cmd | 0xC0, bytes([0xE6])))
+            return
         if cmd == CMD_GET_INFO:
             info = bytes([
                 0x31,

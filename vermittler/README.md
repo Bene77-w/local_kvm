@@ -35,7 +35,10 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   `CRASHCART_PREVIEW=0` wird sie still übersprungen.
 - **COM-Port** (`crashcart_mediator/serial_port.py`) spricht CH9329 mit
   9600 Baud 8N1. Die Firmware versteht `0x01`, `0x02`, `0x04`, `0x05`;
-  Fehlerstatus E1–E6 werden als Hardwarefehler gemeldet.
+  Fehlerstatus E1–E6 werden als Hardwarefehler gemeldet. `repeat`
+  überspringt transiente `E6`-Antworten während der USB-Reenummerierung
+  beim Neustart und meldet `count`/`failed`; ohne einen erfolgreichen
+  Tastendruck schlägt der Befehl fehl.
 - **Bild/Geometrie** (`image_ops.py`, `geometry.py`) skaliert Screenshots
   auf höchstens 1280 px Breite (1920×1080 → 1280×720) und rechnet
   Klick-Koordinaten aus dem ausgelieferten Screenshot auf CH9329 0…4095 um.

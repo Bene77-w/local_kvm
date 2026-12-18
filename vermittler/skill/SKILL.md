@@ -68,7 +68,9 @@ crashcart layout           # aktuelles Layout abfragen
 - `repeat` drückt eine Taste über einen Zeitraum wiederholt (Boot-Fenster).
   Für NUC/BIOS-Setup üblicherweise `repeat F2 --duration 10 --interval 0.15`,
   fürs Bootmenü `repeat F10 --duration 10 --interval 0.15`. Danach
-  `wait stable` und `screenshot`.
+  `wait stable` und `screenshot`. Transiente CH9329-Fehler `E6` (z. B.
+  während der USB-Reenummerierung beim Neustart) werden übersprungen; die
+  Antwort nennt `count` erfolgreiche und `failed` übersprungene Versuche.
 - `type` tippt Text im aktuellen bzw. angegebenen Layout und schaltet das
   Sitzungslayout bei `--layout` um. Layout `us` ist Standard; Layout `de`
   unterstützt `ä ö ü ß Ä Ö Ü`, `€`, `@`, `^`, backtick, `|` usw. Sobald im
