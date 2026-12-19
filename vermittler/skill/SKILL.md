@@ -71,6 +71,9 @@ crashcart wait stable [--timeout 30] [--interval 0.1]
 - `wait stable` wartet auf mehrere gleiche gültige Frames; ideal nach
   Neustart, BIOS-Umschaltung oder Installerstart.
 - Bei Timeout: Exit-Code 3, JSON mit `"kind": "timeout"`.
+- Bei schwarzem Bild oder Timeout zuerst prüfen, ob Vermittler-Daemon und
+  Capture-Stream laufen; nicht vorschnell Kabel, Monitor oder Standby
+  verdächtigen.
 
 ### Tastatur
 
