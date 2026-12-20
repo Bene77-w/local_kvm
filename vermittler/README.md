@@ -73,7 +73,7 @@ Vorschaufenster zusätzlich GTK3 über PyGObject (`python3-gi`,
 `python3-gi-cairo`, `gir1.2-gtk-3.0`).
 
 ```bash
-cd /home/bene/Projekte/local_kvm
+cd local_kvm
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install -r vermittler/requirements.txt
 ```

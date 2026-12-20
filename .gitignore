@@ -7,3 +7,8 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .venv/
+
+# Lokale Aufnahmen und Notizen
+*.mp4
+bios-f2-nachweis/
+vergleiche/
