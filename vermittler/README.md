@@ -50,7 +50,9 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   Stream oder Daemon. Ohne `DISPLAY`/`WAYLAND_DISPLAY` oder mit
   `CRASHCART_PREVIEW=0` wird sie still übersprungen.
 - **COM-Port** (`crashcart_mediator/serial_port.py`) spricht CH9329 mit
-  9600 Baud 8N1. Die Firmware versteht `0x01`, `0x02`, `0x04`, `0x05`;
+  115200 Baud 8N1. Firmware und Vermittler müssen dieselbe Baudrate haben;
+  antwortet der ESP32 gar nicht, läuft dort womöglich noch eine Firmware mit
+  9600 Baud: neu flashen. Die Firmware versteht `0x01`, `0x02`, `0x04`, `0x05`;
   Fehlerstatus E1–E6 werden als Hardwarefehler gemeldet. `repeat`
   überspringt transiente `E6`-Antworten während der USB-Reenummerierung
   beim Neustart und meldet `count`/`failed`; gezählt wird nur ein Druck mit

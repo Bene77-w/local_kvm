@@ -483,7 +483,7 @@ class Mediator:
         self,
         text: str,
         layout: str | None = None,
-        hold: float = 0.04,
+        hold: float = 0.01,
         delay: float = 0.0,
     ) -> dict:
         text = _text(text, "text")

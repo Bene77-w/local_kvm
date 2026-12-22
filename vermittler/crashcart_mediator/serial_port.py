@@ -25,7 +25,7 @@ from .protocol import (
     response_data,
 )
 
-DEFAULT_BAUD_RATE = 9600
+DEFAULT_BAUD_RATE = 115200  # muss zu UART_BAUD_RATE der Firmware passen
 DEFAULT_TIMEOUT = 0.6
 
 

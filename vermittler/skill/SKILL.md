@@ -135,6 +135,8 @@ crashcart layout           # aktuelles Layout abfragen
   Antwort nennt `count` Drücke mit bestätigter Freigabe und `failed`
   übersprungene Versuche. Lässt sich die Taste am Ende nicht freigeben,
   endet `repeat` mit Exit-Code 4: dann `release` und `info` prüfen.
+- `type` hält jede Taste 10 ms. Fehlen Zeichen im Ergebnis (langsames
+  BIOS), mit `--hold 0.04` wiederholen.
 - `type` tippt Text im aktuellen bzw. angegebenen Layout und schaltet das
   Sitzungslayout bei `--layout` um. Layout `us` ist Standard; Layout `de`
   unterstützt `ä ö ü ß Ä Ö Ü`, `€`, `@`, `^`, backtick, `|` usw. Sobald im

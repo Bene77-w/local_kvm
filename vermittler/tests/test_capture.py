@@ -167,6 +167,25 @@ class CaptureTests(unittest.TestCase):
                 finally:
                     capture.stop()
 
+    def test_damaged_snapshot_counts_as_missing_signal(self):
+        # An echter Hardware kam direkt nach dem Streamstart ein kaputtes Bild und
+        # brach `wait stable` mit einem Hardwarefehler ab.
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = self._fake_capture(Path(tmp))
+            good = FIXTURES / "desktop_valid.png"
+            with mock.patch.dict(os.environ, {"FAKE_SNAPSHOT_FILE": str(good)}):
+                capture.start()
+                try:
+                    damaged = (good.read_bytes()[:2000], True)
+                    with (
+                        mock.patch.object(capture, "_snapshot_bytes", return_value=damaged),
+                        self.assertRaisesRegex(NoSignalError, "kein gültiges Bild"),
+                    ):
+                        capture.fetch()
+                    capture.fetch()  # das nächste heile Bild geht wieder
+                finally:
+                    capture.stop()
+
     def test_ustreamer_dies_with_killed_daemon(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

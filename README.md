@@ -8,7 +8,7 @@ Installer: Bild per HDMI-Capture, Tastatur und Maus per USB-HID.
 Ziel (nuk)                          Crashcart                     Host (latitude)
 ┌───────────┐  HDMI   ┌─────────────────────┐  USB   ┌───────────────┐
 │  Grafik   ├────────►│ MS2109-Capture      ├───────►│ ustreamer     │
-│  USB-HID  │◄────────┤ ESP32-S3 (CH9329)   │◄─UART──┤ COM 9600 8N1  │
+│  USB-HID  │◄────────┤ ESP32-S3 (CH9329)   │◄─UART──┤ COM 115200 8N1│
 └───────────┘  USB    └─────────────────────┘        └───────┬───────┘
                                                              │ Unix-Socket
                                                       ┌──────▼───────┐
