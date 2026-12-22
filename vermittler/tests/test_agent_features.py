@@ -39,10 +39,45 @@ class AgentFeatureTests(unittest.TestCase):
         # Der Screenshot setzt den Klickbezug wie ein normaler.
         self.request("click", x=10, y=10)
 
+    def _react_with(self, image):
+        """Das Ziel zeigt `image`, sobald eine Taste ankommt."""
+        press = self.mediator.client.keyboard
+
+        def keyboard(modifiers, keys):
+            self.capture.set(image)
+            return press(modifiers, keys)
+
+        self.mediator.client.keyboard = keyboard
+
+    def test_changed_reports_a_single_digit(self):
+        # An echter Hardware blieb eine neue Ziffer im 64×36-Vergleichsbild unsichtbar.
+        self.capture.frames.clear()
+        digit = fixture_image("desktop_valid.png").convert("RGB")
+        x, y = 900, 500
+        r, g, b = digit.getpixel((x, y))
+        digit.paste((255 - r, 255 - g, 255 - b), (x, y, x + 3, y + 12))
+        self._react_with(digit)
+        shot = self.request("key", spec="7", hold=0, screenshot=True)["screenshot"]
+        self.assertTrue(shot["changed"])
+
+    def test_changed_works_without_a_previous_screenshot(self):
+        self.capture.frames.clear()
+        self._react_with(Image.new("RGB", (1920, 1080), (200, 30, 30)))
+        shot = self.request("key", spec="Return", hold=0, screenshot=True)["screenshot"]
+        self.assertTrue(shot["changed"])
+
+    def test_missing_image_before_input_does_not_block_the_input(self):
+        self.capture.frames.clear()
+        self.capture.set(fixture_image("placeholder_black.jpg"))
+        self._react_with(fixture_image("desktop_valid.png"))
+        result = self.request("key", spec="shift", hold=0, screenshot=True)
+        self.assertEqual(self.port.keyboard_reports, [bytes([0x02]) + bytes(7), bytes(8)])
+        self.assertTrue(result["screenshot"]["changed"])
+
     def test_screenshot_failure_does_not_fail_the_input(self):
         self.capture.frames.clear()
         self.capture.set(fixture_image("placeholder_black.jpg"))
-        self.mediator.settle_and_screenshot = lambda: self.mediator.screenshot(timeout=0.05)
+        self.mediator.settle_and_screenshot = lambda before: self.mediator.screenshot(timeout=0.05)
         result = self.request("key", spec="a", hold=0, screenshot=True)
         self.assertEqual(result["keys"], [0x04])
         self.assertEqual(result["screenshot"]["kind"], "timeout")

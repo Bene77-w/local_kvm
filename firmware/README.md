@@ -17,6 +17,11 @@ absolute Maus folgt dem QEMU-Tablet-Muster und wird in Linux/Installern für
 präzise Klicks verwendet. Es gibt keine Report-IDs; der Writer der Firmware
 ist das CH9329-Protokoll (siehe Spec #7).
 
+Der USB-Produktname muss „Mouse“ enthalten (`sdkconfig.defaults`): GTK stuft
+ein absolutes Zeigegerät sonst als Touchscreen ein, und Ziehen markiert dort
+keinen Text. Ein vorhandenes `firmware/sdkconfig` übernimmt geänderte
+Defaults nicht; vor dem Bauen löschen oder den Wert dort anpassen.
+
 ## Verhalten
 
 - `0x01` GET_INFO: Antwort `0x81` mit Version `0x31`, USB-Status

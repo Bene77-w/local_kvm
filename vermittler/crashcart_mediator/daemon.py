@@ -190,12 +190,13 @@ class MediatorDaemon:
         observe = params.pop("screenshot", False)
         if not isinstance(observe, bool):
             raise MediatorError("screenshot muss true oder false sein", "invalid")
+        before = self.mediator.frame_before_input() if observe else None
         result = self._dispatch(action, params)
         if observe:
             # Die Eingabe ist schon wirksam: ein Fehler beim Bild darf sie nicht
             # als gescheitert melden, sonst wiederholt der Agent sie.
             try:
-                result["screenshot"] = self.mediator.settle_and_screenshot()
+                result["screenshot"] = self.mediator.settle_and_screenshot(before)
             except MediatorError as exc:
                 result["screenshot"] = {"error": str(exc), "kind": exc.kind}
         now = time.monotonic()

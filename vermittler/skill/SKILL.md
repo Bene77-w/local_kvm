@@ -46,8 +46,10 @@ Schritte 2–4 gehen in einem Aufruf: Jede Eingabe (`key`, `repeat`, `type`,
 Klicks, `move`, `scroll`, `rmove`, `rclick`, `drag`) nimmt `--screenshot`.
 Dann wartet der Vermittler bis 1 s auf eine Bildänderung und bis 10 s auf
 ein stehendes Bild und liefert unter `screenshot` Pfad, Größe sowie
-`changed`/`stable`. `changed: false` heißt: die Eingabe hat sichtbar nichts
-bewirkt. Scheitert nur das Bild, meldet die Antwort die Eingabe trotzdem
+`changed`/`stable`. Verglichen wird mit dem Bild direkt vor der Eingabe, auf
+voller Auflösung. `changed: false` heißt: die Eingabe hat sichtbar nichts
+bewirkt. `changed: true` kann auch ein blinkender Cursor oder die Uhr sein;
+ob die Eingabe das Richtige bewirkt hat, zeigt nur das Bild. Scheitert nur das Bild, meldet die Antwort die Eingabe trotzdem
 als erfolgt (`screenshot.error`); dann nicht wiederholen, sondern
 `screenshot` holen.
 
@@ -88,7 +90,8 @@ crashcart wait stable [--timeout 30] [--interval 0.1]
   (Enabled/Disabled, Bootreihenfolge, Zielplatte), im Zweifel so nach.
 - `wait change` kehrt zurück, sobald sich das Bild gegenüber dem letzten
   Screenshot sichtbar ändert; speichert selbst keinen Screenshot, aktualisiert
-  aber die Vergleichsbasis.
+  aber die Vergleichsbasis. Reagiert nur auf größere Änderungen; einzelne
+  Zeichen oder Werte meldet `changed` bei `--screenshot`.
 - `wait stable` wartet auf mehrere gleiche gültige Frames; ideal nach
   Neustart, BIOS-Umschaltung oder Installerstart.
 - Bei Timeout: Exit-Code 3, JSON mit `"kind": "timeout"`.
@@ -113,7 +116,9 @@ crashcart layout           # aktuelles Layout abfragen
 
 - `key` sendet eine Taste oder Kombination (`ctrl+alt+Delete`, `F2`,
   `Enter`/`Return`, `Esc`, `Tab`, `Backspace`, `Delete`, Pfeile, `F1`–`F12`,
-  `ctrl+c`, …) und gibt sie sicher wieder frei.
+  `ctrl+c`, …) und gibt sie sicher wieder frei. Modifier gehen auch allein:
+  `super` öffnet das Startmenü, `shift` weckt den Bildschirm.
+- `´` im Layout `de` kommt unter Linux als `'` an (Tottaste mit Leerzeichen).
 - `key --count <n>` drückt die Taste n-mal (höchstens 100) mit
   `--interval` Pause; für Menünavigation statt n einzelner Aufrufe.
 - Ziffernblock: `kp0`–`kp9`, `kpplus`, `kpminus`, `kpmultiply`,
@@ -165,7 +170,8 @@ crashcart drag 100 100 500 300 --duration 0.4
   `key Shift` oder `rmove 1 0` geweckt, nicht mit einem Klick. `click`/`double-click`/`right-click`/`drag` nutzen die
   absolute Maus für Linux-Desktop und Installer.
 - `scroll` nutzt die zuletzt gesetzte absolute Mausposition (anfangs
-  Bildmitte) und scrollt an dieser Stelle.
+  Bildmitte) und scrollt an dieser Stelle. Nach einer Zeigerbewegung kann
+  die erste Raste wirkungslos bleiben.
 - **Im BIOS/UEFI funktioniert die absolute Maus nicht.** Dort ausschließlich
   Tastatur oder die relative Maus verwenden:
 

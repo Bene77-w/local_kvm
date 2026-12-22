@@ -117,14 +117,25 @@ class MediatorInputTests(unittest.TestCase):
     def test_click_coordinate_conversion(self):
         result = self.mediator.click(640, 360, hold=0)
         self.assertEqual(result["abs"], [2049, 2050])
-        self.assertEqual(len(self.port.abs_reports), 3)
-        # move, press left, release
-        self.assertEqual(self.port.abs_reports[0][1], 0x00)
-        self.assertEqual(self.port.abs_reports[1][1], 0x01)
-        self.assertEqual(self.port.abs_reports[2][1], 0x00)
-        x = self.port.abs_reports[1][2] | (self.port.abs_reports[1][3] << 8)
-        y = self.port.abs_reports[1][4] | (self.port.abs_reports[1][5] << 8)
-        self.assertEqual((x, y), (2049, 2050))
+        # versetzt anfahren, Ziel, links drücken, loslassen
+        self.assertEqual([r[1] for r in self.port.abs_reports], [0, 0, 1, 0])
+        self.assertEqual(self._abs_positions(), [(2048, 2051)] + [(2049, 2050)] * 3)
+
+    def _abs_positions(self):
+        return [(r[2] | (r[3] << 8), r[4] | (r[5] << 8)) for r in self.port.abs_reports]
+
+    def test_absolute_move_works_after_relative_move(self):
+        # Linux verwirft einen Absolutwert, der dem letzten gleicht: Ohne den
+        # versetzten Report bliebe der Zeiger an der relativen Position stehen.
+        self.mediator.move(300, 300)
+        self.mediator.rmove(200, 0)
+        last = self._abs_positions()[-1]
+        self.port.abs_reports.clear()
+        self.mediator.move(300, 300)
+        nudge, target = self._abs_positions()
+        self.assertEqual(target, last)
+        self.assertNotEqual(nudge[0], target[0])
+        self.assertNotEqual(nudge[1], target[1])
 
     def test_double_and_right_click(self):
         self.mediator.double_click(10, 20, hold=0, interval=0)
@@ -133,22 +144,17 @@ class MediatorInputTests(unittest.TestCase):
         self.assertEqual(self.port.abs_reports[-2][1], 0x02)
         self.assertEqual(self.port.abs_reports[-1][1], 0x00)
 
-    def test_scroll_splits_wheel_and_keeps_position(self):
+    def test_scroll_sends_one_notch_per_report_and_keeps_position(self):
         self.mediator.move(1279, 719)
-        self.port.abs_reports.clear()
-        result = self.mediator.scroll(200)
-        self.assertEqual(result["abs"], [4095, 4095])
-        self.assertEqual(len(self.port.abs_reports), 2)
-        wheels = []
-        for report in self.port.abs_reports:
-            wheel = report[6]
-            wheels.append(wheel - 256 if wheel > 127 else wheel)
-            self.assertEqual(report[0:2], bytes([0x02, 0x00]))
-        self.assertEqual(wheels, [127, 73])
-        self.port.abs_reports.clear()
-        self.mediator.scroll(-5)
-        wheel = self.port.abs_reports[0][6]
-        self.assertEqual(wheel - 256 if wheel > 127 else wheel, -5)
+        for amount, wheel in ((3, 0x01), (-5, 0xFF)):
+            with self.subTest(amount=amount):
+                self.port.abs_reports.clear()
+                result = self.mediator.scroll(amount)
+                self.assertEqual(result["abs"], [4095, 4095])
+                notches = [r for r in self.port.abs_reports if r[6]]
+                self.assertEqual([r[6] for r in notches], [wheel] * abs(amount))
+                self.assertEqual(self._abs_positions()[-1], (4095, 4095))
+                self.assertFalse(any(r[1] for r in self.port.abs_reports))
 
     def test_relative_move_and_click(self):
         self.mediator.rmove(300, -130)
@@ -167,9 +173,8 @@ class MediatorInputTests(unittest.TestCase):
     def test_drag_holds_and_releases_button(self):
         self.mediator.drag(100, 100, 500, 300, duration=0.05)
         buttons = [r[1] for r in self.port.abs_reports]
-        self.assertEqual(buttons[0], 0x00)
-        self.assertEqual(buttons[1], 0x01)
-        self.assertIn(0x01, buttons[2:-1])
+        self.assertEqual(buttons[:3], [0x00, 0x00, 0x01])
+        self.assertIn(0x01, buttons[3:-1])
         self.assertEqual(buttons[-1], 0x00)
 
     def test_release_command(self):

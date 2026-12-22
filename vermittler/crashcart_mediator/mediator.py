@@ -22,6 +22,7 @@ from .geometry import (
 )
 from .image_ops import (
     difference_ratio,
+    has_visible_change,
     image_signature,
     is_placeholder,
     save_screenshot,
@@ -333,13 +334,28 @@ class Mediator:
             )
         return x, y, w, h
 
-    def settle_and_screenshot(self, change_timeout: float = 1.0, stable_timeout: float = 10.0) -> dict:
+    def frame_before_input(self) -> Image.Image | None:
+        """Vergleichsbild für `settle_and_screenshot`; None ohne Bild, die Eingabe geht trotzdem."""
+        try:
+            return self._fetch_signal_frame(timeout=2.0)
+        except MediatorError:
+            return None
+
+    def settle_and_screenshot(
+        self,
+        before: Image.Image | None,
+        change_timeout: float = 1.0,
+        stable_timeout: float = 10.0,
+    ) -> dict:
         """Wartet nach einer Eingabe auf die Reaktion des Ziels und holt dann einen Screenshot.
 
-        Erst bis zu `change_timeout` auf eine Bildänderung (das Ziel reagiert oft
-        verzögert), dann auf ein stehendes Bild. Bleibt eines aus, wird trotzdem
-        ein Screenshot geliefert; `changed`/`stable` sagen, was beobachtet wurde.
+        Erst bis zu `change_timeout` auf eine größere Bildänderung (das Ziel
+        reagiert oft verzögert), dann auf ein stehendes Bild. Bleibt eines aus,
+        wird trotzdem ein Screenshot geliefert. `changed` vergleicht zusätzlich
+        das volle Bild mit `before`, damit auch ein einzelner Wert zählt.
         """
+        if before is not None:
+            self.view.wait_baseline = image_signature(before)
         observed = {}
         for name, wait, timeout in (
             ("changed", self.wait_change, change_timeout),
@@ -352,6 +368,9 @@ class Mediator:
                 if exc.kind != "timeout":
                     raise
                 observed[name] = False
+        if not observed["changed"]:
+            after = self._wait_valid_frame()
+            observed["changed"] = before is None or has_visible_change(before, after)
         return {**self.screenshot(), **observed}
 
     # ------------------------------------------------------------------ Tastatur
@@ -497,16 +516,25 @@ class Mediator:
                 f"unbekannte Maustaste: {button!r} (erlaubt: left, right, middle)", "invalid"
             ) from None
 
+    def _place_abs(self, abs_x: int, abs_y: int) -> None:
+        """Setzt den Zeiger sicher auf die absolute Position.
+
+        Linux verwirft Absolutwerte, die dem letzten Report gleichen. Hat die
+        relative Maus den Zeiger inzwischen bewegt, bliebe er sonst dort stehen;
+        der um eine Einheit versetzte Report davor erzwingt die Bewegung.
+        """
+        self._abs(0, abs_x ^ 1, abs_y ^ 1)
+        self._abs(0, abs_x, abs_y)
+        self._abs_x, self._abs_y = abs_x, abs_y
+
     def move(self, x: float, y: float) -> dict:
         [(abs_x, abs_y)] = self._screen_coordinates((x, y))
         with self._guard():
-            self._abs(0, abs_x, abs_y, 0)
-            self._abs_x, self._abs_y = abs_x, abs_y
+            self._place_abs(abs_x, abs_y)
         return {"x": x, "y": y, "abs": [abs_x, abs_y]}
 
     def _click_abs(self, abs_x: int, abs_y: int, button_bit: int, hold: float) -> None:
-        self._abs(0, abs_x, abs_y, 0)
-        self._abs_x, self._abs_y = abs_x, abs_y
+        self._place_abs(abs_x, abs_y)
         self._abs(button_bit, abs_x, abs_y, 0)
         try:
             self._hold(hold, refresh=lambda: self._abs(button_bit, abs_x, abs_y, 0))
@@ -545,12 +573,13 @@ class Mediator:
 
     def scroll(self, amount: int) -> dict:
         amount = _integer(amount, "amount", minimum=-MAX_SCROLL_AMOUNT, maximum=MAX_SCROLL_AMOUNT)
-        remaining = amount
+        # Ein Report je Raste wie bei einer echten Maus: GTK verschluckt nach einer
+        # Zeigerbewegung den ersten Radreport, ein Sammelreport ginge ganz verloren.
+        step = 1 if amount > 0 else -1
         with self._guard():
-            while remaining != 0:
-                step = max(-127, min(127, remaining))
+            self._place_abs(self._abs_x, self._abs_y)
+            for _ in range(abs(amount)):
                 self._abs(0, self._abs_x, self._abs_y, step)
-                remaining -= step
         return {"amount": amount, "abs": [self._abs_x, self._abs_y]}
 
     def rmove(self, dx: int, dy: int) -> dict:
@@ -593,7 +622,7 @@ class Mediator:
         steps = max(2, min(50, int(max(duration, 0.05) / 0.03) + 1))
         with self._guard():
             current_x, current_y = start_x, start_y
-            self._abs(0, current_x, current_y, 0)
+            self._place_abs(current_x, current_y)
             self._abs(button_bit, current_x, current_y, 0)
             try:
                 for index in range(1, steps + 1):
