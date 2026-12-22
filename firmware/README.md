@@ -2,7 +2,7 @@
 
 Die Firmware läuft auf einem ESP32-S3 und stellt am Zielgerät ein
 USB-HID-Gerät bereit. Sie nimmt hostseitig Befehle im WCH-CH9329-Protokoll
-über den `COM`-Port (QinHeng-UART-Brücke, 9600 Baud 8N1) entgegen und meldet
+über den `COM`-Port (QinHeng-UART-Brücke, 115200 Baud 8N1) entgegen und meldet
 sich zielseitig als Composite-Gerät mit drei HID-Interfaces an (den
 HDMI-Capture-Stick bedient der Vermittler auf dem Host, nicht die Firmware):
 
@@ -16,6 +16,11 @@ Die Boot-Interfaces sind pflichtig, weil BIOS/UEFI nur diese bedient. Die
 absolute Maus folgt dem QEMU-Tablet-Muster und wird in Linux/Installern für
 präzise Klicks verwendet. Es gibt keine Report-IDs; der Writer der Firmware
 ist das CH9329-Protokoll (siehe Spec #7).
+
+Der USB-Produktname muss „Mouse“ enthalten (`sdkconfig.defaults`): GTK stuft
+ein absolutes Zeigegerät sonst als Touchscreen ein, und Ziehen markiert dort
+keinen Text. Ein vorhandenes `firmware/sdkconfig` übernimmt geänderte
+Defaults nicht; vor dem Bauen löschen oder den Wert dort anpassen.
 
 ## Verhalten
 
@@ -96,12 +101,12 @@ Gerätepfad ist `/dev/serial/by-id/usb-1a86_USB_Single_Serial_5D4D087153-if00`
 ## COM-Port öffnen ohne Reset
 
 Beim Öffnen des Ports mit `pyserial` (Standard: DTR=True, RTS=True) und
-9600 8N1 wurde der ESP32 nicht neu gestartet: GET_INFO antwortet sofort mit
+115200 8N1 wurde der ESP32 nicht neu gestartet: GET_INFO antwortet sofort mit
 Status `01`, und das HID-Gerät bleibt am Ziel unverändert enummeriert. Die
 Auto-Reset-Schaltung löst nur bei der Reset-Sequenz aus, die `esptool`
 absichtlich über DTR/RTS fährt. Host-Software soll deshalb:
 
-- den Port mit 9600 Baud, 8N1, ohne Flusskontrolle öffnen und
+- den Port mit 115200 Baud, 8N1, ohne Flusskontrolle öffnen und
   standardmäßig DTR/RTS auf High lassen,
 - DTR/RTS nicht als Reset- oder Boot-Sequenz toggeln (das ist nur fürs
   Flashen nötig).
@@ -114,6 +119,6 @@ einzelnes Roh-Frame, etwa um Fehlerantworten zu prüfen, lässt sich bei
 gestopptem Vermittler direkt mit `pyserial` senden:
 
 ```bash
-python -c 'import serial; p=serial.Serial("/dev/ttyACM0",9600,timeout=0.5); \
+python -c 'import serial; p=serial.Serial("/dev/ttyACM0",115200,timeout=0.5); \
 p.write(bytes.fromhex("57 AB 00 01 00 03")); print(p.read(64).hex(" "))'
 ```

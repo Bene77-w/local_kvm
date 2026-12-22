@@ -2,7 +2,7 @@
 
 ## Firmware nutzt das CH9329-Protokoll über UART
 
-Die ESP32-S3-Firmware ist nur über das dokumentierte CH9329-Befehlsprotokoll an die Host-Software gekoppelt, nicht über ein eigenes ASCII- oder Binärprotokoll. So bleiben Firmware und Vermittler unabhängig austauschbar, und vorhandene CH9329-Hostwerkzeuge können die Firmware ansprechen.
+Die ESP32-S3-Firmware ist nur über das dokumentierte CH9329-Befehlsprotokoll an die Host-Software gekoppelt, nicht über ein eigenes ASCII- oder Binärprotokoll. So bleiben Firmware und Vermittler unabhängig austauschbar, und vorhandene CH9329-Hostwerkzeuge können die Firmware ansprechen, wenn sie auf 115200 Baud eingestellt sind (CH9329-Standard: 9600).
 
 ## Drei HID-Interfaces ohne Consumer-Control
 

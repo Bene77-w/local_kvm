@@ -19,6 +19,9 @@ _DARK_LEVEL = 40
 _MIN_CONTENT_PIXELS = 8
 # Ein Bildfeld gilt als verändert, wenn ein Farbkanal um mehr als diesen Wert abweicht.
 _CHANGE_LEVEL = 24
+# Auf dem vollen Bild genügt weniger: Ein stehendes Bild liefert der MS2109 pixelgleich,
+# und eine dezente graue Auswahl im BIOS soll als Änderung zählen.
+_VISIBLE_LEVEL = 8
 
 
 @lru_cache(maxsize=1)
@@ -83,6 +86,17 @@ def save_screenshot(
     destination.parent.mkdir(parents=True, exist_ok=True)
     scaled.save(destination, format="PNG")
     return size
+
+
+def has_visible_change(first: Image.Image, second: Image.Image) -> bool:
+    """Erkennt auf dem vollen Bild auch kleine Änderungen, z. B. eine einzelne Ziffer.
+
+    `difference_ratio` mittelt solche Änderungen beim Verkleinern weg.
+    """
+    if first.size != second.size:
+        return True
+    difference = ImageChops.difference(first.convert("RGB"), second.convert("RGB"))
+    return _pixels_above(_brightest_channel(difference), _VISIBLE_LEVEL) >= _MIN_CONTENT_PIXELS
 
 
 def difference_ratio(

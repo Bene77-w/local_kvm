@@ -50,7 +50,9 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   Stream oder Daemon. Ohne `DISPLAY`/`WAYLAND_DISPLAY` oder mit
   `CRASHCART_PREVIEW=0` wird sie still übersprungen.
 - **COM-Port** (`crashcart_mediator/serial_port.py`) spricht CH9329 mit
-  9600 Baud 8N1. Die Firmware versteht `0x01`, `0x02`, `0x04`, `0x05`;
+  115200 Baud 8N1. Firmware und Vermittler müssen dieselbe Baudrate haben;
+  antwortet der ESP32 gar nicht, läuft dort womöglich noch eine Firmware mit
+  9600 Baud: neu flashen. Die Firmware versteht `0x01`, `0x02`, `0x04`, `0x05`;
   Fehlerstatus E1–E6 werden als Hardwarefehler gemeldet. `repeat`
   überspringt transiente `E6`-Antworten während der USB-Reenummerierung
   beim Neustart und meldet `count`/`failed`; gezählt wird nur ein Druck mit
@@ -70,6 +72,11 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   sonst Exit-Code `6`. `wait` ändert die Klick-Geometrie nicht. Bezugsbild
   und `wait change`-Basis gelten je Agentenkennung: Screenshots eines
   zuschauenden Agenten verschieben die Klickprüfung des steuernden nicht.
+- **Bedienhilfen für Agents:** Jede Eingabe nimmt `--screenshot` (wartet
+  auf Änderung und stehendes Bild, liefert dann einen Screenshot),
+  `key --count` drückt mehrfach, `screenshot --region` liefert einen
+  Ausschnitt in voller Auflösung, `info` meldet unter `capture.signal` den
+  Bildzustand (`ok`, `placeholder`, `offline`, `error`).
 - **Tastatur** (`keyboard.py`) enthält US- und DE-Layouts; das Layout ist
   Sitzungszustand und wird über `layout` bzw. `type --layout` umgeschaltet.
   Es gilt für `type` und für einzelne Zeichen in `key`/`repeat` (`key y`
@@ -110,7 +117,9 @@ Alle Befehle geben JSON aus; Beispiele:
 
 ```bash
 vermittler/bin/crashcart screenshot
+vermittler/bin/crashcart screenshot --region 400 200 320 120
 vermittler/bin/crashcart key ctrl+alt+Delete
+vermittler/bin/crashcart key Down --count 4 --screenshot
 vermittler/bin/crashcart repeat F2 --duration 10 --interval 0.15
 vermittler/bin/crashcart layout de
 vermittler/bin/crashcart type "Text mit äöüß"

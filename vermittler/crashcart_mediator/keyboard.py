@@ -92,7 +92,17 @@ KEY_TOKENS = {
     "down": 0x51,
     "up": 0x52,
     "numlock": 0x53,
+    # Ziffernblock: viele BIOS ändern Werte mit kpplus/kpminus.
+    "kpdivide": 0x54,
+    "kpmultiply": 0x55,
+    "kpminus": 0x56,
+    "kpplus": 0x57,
+    "kpenter": 0x58,
+    **{f"kp{digit}": 0x59 + (digit - 1) % 10 for digit in range(10)},
+    "kpdot": 0x63,
     "nonusbackslash": 0x64,
+    "menu": 0x65,
+    "application": 0x65,
 }
 
 Chords = tuple[tuple[int, int], ...]
@@ -180,7 +190,8 @@ def parse_key_spec(spec: str, layout: str = "us") -> tuple[int, list[int]]:
 
     Einzelne Zeichen folgen dem Layout des Ziels (im Layout de ergibt `z` die
     Taste rechts neben T); benannte Tasten wie `minus` oder `F2` sind physische
-    Tasten und vom Layout unabhängig.
+    Tasten und vom Layout unabhängig. Modifier allein sind erlaubt (`super`
+    öffnet das Startmenü, `shift` weckt den Bildschirm).
     """
     if not spec or not spec.strip():
         raise ValueError("Tastenangabe ist leer")
@@ -217,8 +228,6 @@ def parse_key_spec(spec: str, layout: str = "us") -> tuple[int, list[int]]:
         if usage in keys:
             raise ValueError(f"Taste mehrfach angegeben: {raw!r}")
         keys.append(usage)
-    if not keys:
-        raise ValueError(f"keine Nicht-Modifier-Taste in {spec!r}")
     if len(keys) > 6:
         raise ValueError("höchstens 6 Tasten gleichzeitig")
     return modifiers, keys

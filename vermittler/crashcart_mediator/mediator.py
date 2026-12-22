@@ -22,6 +22,7 @@ from .geometry import (
 )
 from .image_ops import (
     difference_ratio,
+    has_visible_change,
     image_signature,
     is_placeholder,
     save_screenshot,
@@ -33,6 +34,7 @@ from .serial_port import Ch9329Client
 BUTTON_BITS = {"left": 0x01, "right": 0x02, "middle": 0x04}
 T = TypeVar("T")
 MAX_SCROLL_AMOUNT = 1000
+MAX_KEY_COUNT = 100
 MAX_RELATIVE_DISTANCE = 20000
 
 # Gedrückte Zustände vor dem Freigabe-Watchdog der Firmware (2 s) erneut senden.
@@ -268,22 +270,118 @@ class Mediator:
         except ValueError as exc:
             raise MediatorError(str(exc), "invalid") from exc
 
-    def screenshot(self, timeout: float = 10.0, output: str | None = None) -> dict:
+    def screenshot(
+        self,
+        timeout: float = 10.0,
+        output: str | None = None,
+        region: list[float] | None = None,
+    ) -> dict:
+        """Speichert das aktuelle Bild; mit `region` einen Ausschnitt in voller Auflösung.
+
+        `region` ist `[x, y, Breite, Höhe]` im Raum des letzten Screenshots, also
+        dieselben Koordinaten wie für Klicks. Ein Ausschnitt dient nur zum Lesen
+        kleiner Schrift und ändert den Klickbezug nicht.
+        """
         timeout = _finite_number(timeout, "timeout", allow_minimum=False)
-        frame = self._wait_valid_frame(timeout=timeout)
         if output is not None:
             output = _text(output, "output")
-        if output:
-            path = Path(output)
-        else:
-            self._screenshot_counter += 1
-            path = self.screenshots_dir / f"screenshot-{int(time.time() * 1000)}-{self._screenshot_counter}.png"
+        box = self._region_box(region) if region is not None else None
+        frame = self._wait_valid_frame(timeout=timeout)
+        path = Path(output) if output else self._screenshot_path()
+        if box is None:
+            return self._deliver_screenshot(frame, path)
+        shown_width, shown_height = scale_dimensions(frame.width, frame.height, self.max_screenshot_width)
+        delivered = self.view.screenshot
+        if delivered is None or (shown_width, shown_height) != (delivered.width, delivered.height):
+            raise MediatorError("Bildauflösung hat gewechselt: erst neuen Screenshot holen", "stale")
+        scale = frame.width / shown_width
+        x, y, w, h = box
+        crop = frame.crop(
+            (
+                math.floor(x * scale),
+                math.floor(y * scale),
+                min(frame.width, math.ceil((x + w) * scale)),
+                min(frame.height, math.ceil((y + h) * scale)),
+            )
+        )
+        width, height = save_screenshot(crop, path, max_width=crop.width)
+        return {
+            "path": str(path.resolve()),
+            "width": width,
+            "height": height,
+            "region": [x, y, w, h],
+            "scale": scale,
+        }
+
+    def _screenshot_path(self) -> Path:
+        self._screenshot_counter += 1
+        name = f"screenshot-{int(time.time() * 1000)}-{self._screenshot_counter}.png"
+        return self.screenshots_dir / name
+
+    def _deliver_screenshot(self, frame: Image.Image, path: Path) -> dict:
+        """Speichert das Bild und macht es zum Bezug für Klicks und `wait change`."""
         width, height = save_screenshot(frame, path, self.max_screenshot_width)
         self.view.screenshot = DeliveredScreenshot(
             image_signature(frame, STALE_SIGNATURE_SIZE), width, height
         )
         self.view.wait_baseline = image_signature(frame)
         return {"path": str(path.resolve()), "width": width, "height": height}
+
+    def _region_box(self, region: object) -> tuple[float, float, float, float]:
+        if not isinstance(region, (list, tuple)) or len(region) != 4:
+            raise MediatorError("region braucht vier Zahlen: x y Breite Höhe", "invalid")
+        x, y = (_finite_number(value, name) for value, name in zip(region[:2], "xy", strict=True))
+        w, h = (
+            _finite_number(value, name, allow_minimum=False)
+            for value, name in zip(region[2:], ("Breite", "Höhe"), strict=True)
+        )
+        delivered = self.view.screenshot
+        if delivered is None:
+            raise MediatorError("region bezieht sich auf einen Screenshot: erst `screenshot` holen", "stale")
+        if x + w > delivered.width or y + h > delivered.height:
+            raise MediatorError(
+                f"region liegt außerhalb des Screenshots {delivered.width}×{delivered.height}", "invalid"
+            )
+        return x, y, w, h
+
+    def frame_before_input(self) -> Image.Image | None:
+        """Vergleichsbild für `settle_and_screenshot`; None ohne Bild, die Eingabe geht trotzdem."""
+        try:
+            return self._fetch_signal_frame(timeout=2.0)
+        except MediatorError:
+            return None
+
+    def settle_and_screenshot(
+        self,
+        before: Image.Image | None,
+        change_timeout: float = 1.0,
+        stable_timeout: float = 10.0,
+    ) -> dict:
+        """Wartet nach einer Eingabe auf die Reaktion des Ziels und holt dann einen Screenshot.
+
+        Erst bis zu `change_timeout` auf eine größere Bildänderung (das Ziel
+        reagiert oft verzögert), dann auf ein stehendes Bild. Bleibt eines aus,
+        wird trotzdem ein Screenshot geliefert. `changed` vergleicht zusätzlich
+        das volle Bild mit `before`, damit auch ein einzelner Wert zählt.
+        """
+        if before is not None:
+            self.view.wait_baseline = image_signature(before)
+        observed = {}
+        for name, wait, timeout in (
+            ("changed", self.wait_change, change_timeout),
+            ("stable", self.wait_stable, stable_timeout),
+        ):
+            try:
+                wait(timeout=timeout)
+                observed[name] = True
+            except MediatorError as exc:
+                if exc.kind != "timeout":
+                    raise
+                observed[name] = False
+        after = self._wait_valid_frame()
+        if not observed["changed"]:
+            observed["changed"] = before is None or has_visible_change(before, after)
+        return {**self._deliver_screenshot(after, self._screenshot_path()), **observed}
 
     # ------------------------------------------------------------------ Tastatur
 
@@ -304,15 +402,21 @@ class Mediator:
         finally:
             self._kb(0, [], release=True)
 
-    def key(self, spec: str, hold: float = 0.08) -> dict:
+    def key(self, spec: str, hold: float = 0.08, count: int = 1, interval: float = 0.05) -> dict:
+        """Drückt eine Taste oder Kombination `count`-mal, z. B. `Down` fünfmal im BIOS-Menü."""
         try:
             modifiers, keys = parse_key_spec(_text(spec, "spec"), self._layout)
         except ValueError as exc:
             raise MediatorError(str(exc), "invalid") from exc
         hold = _finite_number(hold, "hold")
+        count = _integer(count, "count", minimum=1, maximum=MAX_KEY_COUNT)
+        interval = _finite_number(interval, "interval")
         with self._guard():
-            self._press_and_release(modifiers, keys, hold)
-        return {"spec": spec, "modifiers": modifiers, "keys": keys}
+            for index in range(count):
+                if index:
+                    self._hold(interval)
+                self._press_and_release(modifiers, keys, hold)
+        return {"spec": spec, "modifiers": modifiers, "keys": keys, "count": count}
 
     @staticmethod
     def _is_transient_e6(exc: MediatorError) -> bool:
@@ -389,7 +493,7 @@ class Mediator:
         self,
         text: str,
         layout: str | None = None,
-        hold: float = 0.04,
+        hold: float = 0.01,
         delay: float = 0.0,
     ) -> dict:
         text = _text(text, "text")
@@ -422,16 +526,25 @@ class Mediator:
                 f"unbekannte Maustaste: {button!r} (erlaubt: left, right, middle)", "invalid"
             ) from None
 
+    def _place_abs(self, abs_x: int, abs_y: int) -> None:
+        """Setzt den Zeiger sicher auf die absolute Position.
+
+        Linux verwirft Absolutwerte, die dem letzten Report gleichen. Hat die
+        relative Maus den Zeiger inzwischen bewegt, bliebe er sonst dort stehen;
+        der um eine Einheit versetzte Report davor erzwingt die Bewegung.
+        """
+        self._abs(0, abs_x ^ 1, abs_y ^ 1)
+        self._abs(0, abs_x, abs_y)
+        self._abs_x, self._abs_y = abs_x, abs_y
+
     def move(self, x: float, y: float) -> dict:
         [(abs_x, abs_y)] = self._screen_coordinates((x, y))
         with self._guard():
-            self._abs(0, abs_x, abs_y, 0)
-            self._abs_x, self._abs_y = abs_x, abs_y
+            self._place_abs(abs_x, abs_y)
         return {"x": x, "y": y, "abs": [abs_x, abs_y]}
 
     def _click_abs(self, abs_x: int, abs_y: int, button_bit: int, hold: float) -> None:
-        self._abs(0, abs_x, abs_y, 0)
-        self._abs_x, self._abs_y = abs_x, abs_y
+        self._place_abs(abs_x, abs_y)
         self._abs(button_bit, abs_x, abs_y, 0)
         try:
             self._hold(hold, refresh=lambda: self._abs(button_bit, abs_x, abs_y, 0))
@@ -470,12 +583,13 @@ class Mediator:
 
     def scroll(self, amount: int) -> dict:
         amount = _integer(amount, "amount", minimum=-MAX_SCROLL_AMOUNT, maximum=MAX_SCROLL_AMOUNT)
-        remaining = amount
+        # Ein Report je Raste wie bei einer echten Maus: GTK verschluckt nach einer
+        # Zeigerbewegung den ersten Radreport, ein Sammelreport ginge ganz verloren.
+        step = 1 if amount > 0 else -1
         with self._guard():
-            while remaining != 0:
-                step = max(-127, min(127, remaining))
+            self._place_abs(self._abs_x, self._abs_y)
+            for _ in range(abs(amount)):
                 self._abs(0, self._abs_x, self._abs_y, step)
-                remaining -= step
         return {"amount": amount, "abs": [self._abs_x, self._abs_y]}
 
     def rmove(self, dx: int, dy: int) -> dict:
@@ -518,7 +632,7 @@ class Mediator:
         steps = max(2, min(50, int(max(duration, 0.05) / 0.03) + 1))
         with self._guard():
             current_x, current_y = start_x, start_y
-            self._abs(0, current_x, current_y, 0)
+            self._place_abs(current_x, current_y)
             self._abs(button_bit, current_x, current_y, 0)
             try:
                 for index in range(1, steps + 1):
@@ -616,10 +730,22 @@ class Mediator:
             self._hold(interval)
         raise MediatorError("Timeout: Bild wurde nicht stabil", "timeout")
 
+    def _capture_status(self) -> dict:
+        """Zustand von Stream und Bildsignal, ohne zu warten: Diagnose bei schwarzem Bild."""
+        try:
+            frame = self.capture.fetch(timeout=2.0)
+        except NoSignalError:
+            return {"signal": "offline"}
+        except MediatorError as exc:
+            return {"signal": "error", "error": str(exc)}
+        signal = "placeholder" if is_placeholder(frame) else "ok"
+        return {"signal": signal, "resolution": [frame.width, frame.height]}
+
     def info(self) -> dict:
         result = self._hardware("GET_INFO", self.client.get_info).as_dict()
         result.update(
             {
+                "capture": self._capture_status(),
                 "layout": self._layout,
                 "last_screenshot_size": (
                     [self.view.screenshot.width, self.view.screenshot.height]

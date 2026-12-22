@@ -1,7 +1,13 @@
 import unittest
 
 from crashcart_mediator.keyboard import parse_key_spec, text_chords
-from crashcart_mediator.protocol import MOD_LALT, MOD_LCTRL, MOD_LSHIFT, MOD_RALT
+from crashcart_mediator.protocol import (
+    MOD_LALT,
+    MOD_LCTRL,
+    MOD_LGUI,
+    MOD_LSHIFT,
+    MOD_RALT,
+)
 
 
 class KeyboardLayoutTests(unittest.TestCase):
@@ -47,6 +53,11 @@ class KeySpecTests(unittest.TestCase):
         self.assertEqual(parse_key_spec("enter"), (0, [0x28]))
         self.assertEqual(parse_key_spec("ctrl+c"), (MOD_LCTRL, [0x06]))
         self.assertEqual(parse_key_spec("A"), (MOD_LSHIFT, [0x04]))
+
+    def test_modifier_alone(self):
+        self.assertEqual(parse_key_spec("shift"), (MOD_LSHIFT, []))
+        self.assertEqual(parse_key_spec("super"), (MOD_LGUI, []))
+        self.assertEqual(parse_key_spec("ctrl+alt"), (MOD_LCTRL | MOD_LALT, []))
 
     def test_plus_and_shifted_symbols(self):
         self.assertEqual(parse_key_spec("plus"), (MOD_LSHIFT, [0x2E]))

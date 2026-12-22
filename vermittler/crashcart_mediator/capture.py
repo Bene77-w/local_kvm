@@ -136,5 +136,6 @@ class UstreamerCapture:
             image = Image.open(io.BytesIO(raw)).convert("RGB")
             image.load()
         except Exception as exc:  # noqa: BLE001 - kaputte JPEG-Frames abfangen
-            raise MediatorError(f"Snapshot ist kein gültiges Bild: {exc}", "hardware") from exc
+            # Kommt beim Streamstart und Signalwechsel vor: weiter warten, nicht abbrechen.
+            raise NoSignalError(f"Snapshot ist kein gültiges Bild: {exc}") from exc
         return image

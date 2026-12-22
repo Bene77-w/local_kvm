@@ -31,9 +31,14 @@ ACTION_METHODS = {
     "release": "release_all",
 }
 
+# Eingaben, nach denen `screenshot: true` auf die Reaktion wartet und ein Bild liefert.
+OBSERVABLE_ACTIONS = {
+    "key", "repeat", "type", "click", "double_click", "right_click", "move",
+    "scroll", "rmove", "rclick", "drag",
+}
 ACTION_PARAMS = {
-    "screenshot": ("timeout", "output"),
-    "key": ("spec", "hold"),
+    "screenshot": ("timeout", "output", "region"),
+    "key": ("spec", "hold", "count", "interval"),
     "repeat": ("spec", "duration", "interval", "hold"),
     "type": ("text", "layout", "hold", "delay"),
     "layout": ("layout",),
@@ -52,6 +57,8 @@ ACTION_PARAMS = {
     "release_controller": (),
     "stop": (),
 }
+for _action in OBSERVABLE_ACTIONS:
+    ACTION_PARAMS[_action] += ("screenshot",)
 
 
 class MediatorDaemon:
@@ -180,7 +187,19 @@ class MediatorDaemon:
             self.mediator.release_all(raise_on_error=False)
             self._stopping = True
             return {"stopped": True}
+        observe = params.pop("screenshot", False)
+        if not isinstance(observe, bool):
+            raise MediatorError("screenshot muss true oder false sein", "invalid")
+        before = self.mediator.frame_before_input() if observe else None
         result = self._dispatch(action, params)
+        if observe:
+            # Die Eingabe ist schon wirksam: ein Fehler beim Bild darf sie nicht
+            # als gescheitert melden, sonst wiederholt der Agent sie.
+            try:
+                result["screenshot"] = self.mediator.settle_and_screenshot(before)
+            except Exception as exc:  # auch OSError, z. B. Platte voll
+                kind = exc.kind if isinstance(exc, MediatorError) else "internal"
+                result["screenshot"] = {"error": str(exc), "kind": kind}
         now = time.monotonic()
         if mutating:
             self.active_controller = controller

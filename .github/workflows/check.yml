@@ -1,0 +1,25 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Das Image setzt IDF_PATH; damit baut scripts/check.sh auch die Firmware.
+    container: espressif/idf:v5.5.7
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python-Umgebung
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -r vermittler/requirements-dev.txt
+      - name: scripts/check.sh
+        shell: bash
+        run: scripts/check.sh

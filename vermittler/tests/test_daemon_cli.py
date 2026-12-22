@@ -593,7 +593,17 @@ class CliTests(unittest.TestCase):
             (["move", "1", "2"], "move", {"x": 1, "y": 2}),
             (["layout"], "layout", {}),
             (["wait", "stable", "--timeout", "2"], "wait_stable", {"timeout": 2.0, "interval": 0.1}),
-            (["type", "ab"], "type", {"text": "ab", "hold": 0.04, "delay": 0.0}),
+            (["type", "ab"], "type", {"text": "ab", "hold": 0.01, "delay": 0.0}),
+            (
+                ["key", "Down", "--count", "5", "--screenshot"],
+                "key",
+                {"spec": "Down", "hold": 0.08, "count": 5, "interval": 0.05, "screenshot": True},
+            ),
+            (
+                ["screenshot", "--region", "1", "2", "30", "40"],
+                "screenshot",
+                {"timeout": 10.0, "region": [1.0, 2.0, 30.0, 40.0]},
+            ),
         ]
         for argv, action, params in cases:
             with self.subTest(argv=argv):

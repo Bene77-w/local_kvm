@@ -26,7 +26,7 @@ static const uint8_t DEFAULT_PARA_CFG[CH9329_PARA_CFG_LEN] = {
     0x80,                         /* chip working mode: hardware pins, mode 0 */
     0x80,                         /* serial mode: hardware pins, protocol mode */
     0x00,                         /* chip address */
-    0x00, 0x00, 0x25, 0x80,       /* baud rate 9600, high byte first */
+    0x00, 0x01, 0xC2, 0x00,       /* baud rate 115200, high byte first */
     0x00, 0x00,                   /* reserved */
     0x00, 0x03,                   /* packet interval 3 ms */
     0x86, 0x1A, 0x29, 0xE1,       /* USB VID/PID 1A86:E129 */
