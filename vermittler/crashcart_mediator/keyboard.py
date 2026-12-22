@@ -92,7 +92,17 @@ KEY_TOKENS = {
     "down": 0x51,
     "up": 0x52,
     "numlock": 0x53,
+    # Ziffernblock: viele BIOS ändern Werte mit kpplus/kpminus.
+    "kpdivide": 0x54,
+    "kpmultiply": 0x55,
+    "kpminus": 0x56,
+    "kpplus": 0x57,
+    "kpenter": 0x58,
+    **{f"kp{digit}": 0x59 + (digit - 1) % 10 for digit in range(10)},
+    "kpdot": 0x63,
     "nonusbackslash": 0x64,
+    "menu": 0x65,
+    "application": 0x65,
 }
 
 Chords = tuple[tuple[int, int], ...]

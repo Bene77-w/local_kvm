@@ -70,6 +70,11 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   sonst Exit-Code `6`. `wait` ändert die Klick-Geometrie nicht. Bezugsbild
   und `wait change`-Basis gelten je Agentenkennung: Screenshots eines
   zuschauenden Agenten verschieben die Klickprüfung des steuernden nicht.
+- **Bedienhilfen für Agents:** Jede Eingabe nimmt `--screenshot` (wartet
+  auf Änderung und stehendes Bild, liefert dann einen Screenshot),
+  `key --count` drückt mehrfach, `screenshot --region` liefert einen
+  Ausschnitt in voller Auflösung, `info` meldet unter `capture.signal` den
+  Bildzustand (`ok`, `placeholder`, `offline`, `error`).
 - **Tastatur** (`keyboard.py`) enthält US- und DE-Layouts; das Layout ist
   Sitzungszustand und wird über `layout` bzw. `type --layout` umgeschaltet.
   Es gilt für `type` und für einzelne Zeichen in `key`/`repeat` (`key y`
@@ -110,7 +115,9 @@ Alle Befehle geben JSON aus; Beispiele:
 
 ```bash
 vermittler/bin/crashcart screenshot
+vermittler/bin/crashcart screenshot --region 400 200 320 120
 vermittler/bin/crashcart key ctrl+alt+Delete
+vermittler/bin/crashcart key Down --count 4 --screenshot
 vermittler/bin/crashcart repeat F2 --duration 10 --interval 0.15
 vermittler/bin/crashcart layout de
 vermittler/bin/crashcart type "Text mit äöüß"

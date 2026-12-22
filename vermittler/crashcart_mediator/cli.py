@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from .client import resolve_state_dir, send_request
-from .daemon import ACTION_PARAMS, run_production_daemon
+from .daemon import ACTION_PARAMS, OBSERVABLE_ACTIONS, run_production_daemon
 from .errors import MediatorError
 
 
@@ -41,8 +41,9 @@ def _socket_timeout(params: dict[str, Any]) -> float:
     expected = (
         params.get("timeout", 0.0)
         + params.get("duration", 0.0)
-        + params.get("hold", 0.0)
+        + params.get("count", 1) * (0.1 + params.get("hold", 0.0) + params.get("interval", 0.0))
         + len(text) * (0.1 + params.get("hold", 0.04) + params.get("delay", 0.0))
+        + (15.0 if params.get("screenshot") else 0.0)
     )
     # Ungültige (negative) Werte meldet der Daemon; hier nur nicht kürzer warten.
     return 120.0 + max(0.0, expected)
@@ -99,7 +100,15 @@ def build_parser() -> argparse.ArgumentParser:
     def command(name: str, help_text: str) -> argparse.ArgumentParser:
         """Unterbefehl, dessen Argumente gleichnamig an die Daemon-Aktion gehen."""
         p = sub.add_parser(name, parents=[common], help=help_text)
-        p.set_defaults(handler=_run_request, action=name.replace("-", "_"))
+        action = name.replace("-", "_")
+        p.set_defaults(handler=_run_request, action=action)
+        if action in OBSERVABLE_ACTIONS:
+            p.add_argument(
+                "--screenshot",
+                action="store_true",
+                default=None,
+                help="danach auf die Reaktion warten und einen Screenshot liefern",
+            )
         return p
 
     def button(p: argparse.ArgumentParser) -> None:
@@ -111,10 +120,19 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("screenshot", "aktuellen Screenshot speichern")
     p.add_argument("--output", default=None, help="Zielpfad (PNG)")
     p.add_argument("--timeout", type=_finite_float, default=10.0, help="Wartezeit auf gültiges Bild")
+    p.add_argument(
+        "--region",
+        nargs=4,
+        type=_finite_float,
+        metavar=("X", "Y", "BREITE", "HOEHE"),
+        help="Ausschnitt in voller Auflösung, Koordinaten wie beim Klicken",
+    )
 
     p = command("key", "Taste oder Tastenkombination senden")
     p.add_argument("spec", help="z. B. Return, ctrl+alt+Delete, F2")
     hold(p, 0.08)
+    p.add_argument("--count", type=int, default=1, help="so oft drücken, z. B. Down --count 5")
+    p.add_argument("--interval", type=_finite_float, default=0.05, help="Pause zwischen den Drücken")
 
     p = command("repeat", "Taste über einen Zeitraum wiederholen")
     p.add_argument("spec")
