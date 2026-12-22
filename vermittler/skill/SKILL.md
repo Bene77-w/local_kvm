@@ -108,7 +108,11 @@ crashcart layout           # aktuelles Layout abfragen
   `crashcart layout de` (oder `us`) umschalten, bevor weiterer Text getippt
   wird.
 - Sonderzeichen und Umlaute immer im passenden Layout senden; nicht im
-  falschen Layout raten. `y`/`z` sind im DE-Layout vertauscht.
+  falschen Layout raten. Das Sitzungslayout gilt auch für einzelne Zeichen
+  in `key` und `repeat`: im Layout `de` ergibt `key y` ein y und
+  `key ctrl+z` Strg+Z. Benannte Tasten (`F2`, `minus`, `slash`) sind
+  physische Tasten nach US-Position. Tottasten (`^`, `` ` `` im Layout
+  `de`) nur mit `type` senden.
 - `info` liefert den Tastatur-LED-Status (`leds`: Bit 0 Num, Bit 1 Caps,
   Bit 2 Scroll). Ist CapsLock aktiv, tippt `type` Großbuchstaben; vor dem
   Tippen mit `crashcart key CapsLock` ausschalten, wenn Kleinbuchstaben
@@ -155,10 +159,11 @@ crashcart info
 crashcart release-controller
 ```
 
-- `release` gibt alle Tastatur- und Maustasten frei. Der Vermittler versucht
-  das auch bei jedem Fehler und Abbruch (auch Strg+C oder Client-Timeout
-  während `type`, `repeat` oder `--hold`); trotzdem am Ende und nach
-  Fehlermeldungen `release` aufrufen.
+- `release` gibt alle Tastatur- und Maustasten frei und bricht eine gerade
+  laufende Aktion (auch eines anderen Agenten) sofort ab; diese endet mit
+  Exit-Code 7. Der Vermittler gibt auch bei jedem Fehler und Abbruch frei
+  (auch Strg+C oder Client-Timeout während `type`, `repeat` oder
+  `--hold`); trotzdem am Ende und nach Fehlermeldungen `release` aufrufen.
 - `info` liefert Firmware-Version, Ziel-USB-Status (`usb_ready`),
   Tastatur-LEDs, Schlafstatus, aktuelles Layout und letzte Screenshotgröße.
 - Es gibt höchstens einen aktiven steuernden Agenten (Kennung über
@@ -166,7 +171,11 @@ crashcart release-controller
   Aktivität des aktiven Agenten ab. Meldet ein Befehl Exit-Code 5 (`busy`),
   nicht parallel weiterarbeiten; der andere Agent muss mit
   `release-controller` übergeben. Bei Übergabe am Ende `release` und
-  `release-controller` ausführen.
+  `release-controller` ausführen. `crashcart stop` braucht ebenfalls eine
+  Kennung und ist gesperrt, solange ein anderer Agent steuert.
+- Klickkoordinaten beziehen sich auf deinen eigenen letzten Screenshot
+  (je Kennung). Hole Screenshots deshalb mit derselben Kennung, mit der du
+  klickst.
 
 ## Boot und BIOS/UEFI
 

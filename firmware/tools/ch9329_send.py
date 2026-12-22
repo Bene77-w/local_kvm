@@ -11,7 +11,7 @@ try:
     import serial
 except ImportError:  # pragma: no cover - Hinweis für die CLI
     print("pyserial fehlt; z. B. mit 'source ~/esp/esp-idf/export.sh' nutzen", file=sys.stderr)
-    raise SystemExit(2)
+    raise SystemExit(2) from None
 
 DEFAULT_PORT = "/dev/ttyACM0"
 BAUD_RATE = 9600

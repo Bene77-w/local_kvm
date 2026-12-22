@@ -1,0 +1,5 @@
+target-version = "py312"
+
+[lint]
+# Pyflakes, Syntaxfehler, typische Fehlerquellen (bugbear), Importreihenfolge
+select = ["F", "E9", "B", "I"]

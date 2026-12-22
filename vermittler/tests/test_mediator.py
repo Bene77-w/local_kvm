@@ -1,11 +1,10 @@
 import tempfile
-import time
 import unittest
-
-from PIL import Image, ImageDraw
 
 from crashcart_mediator.errors import MediatorError, NoSignalError
 from crashcart_mediator.protocol import CMD_KB_GENERAL, CMD_MS_ABS, CMD_MS_REL
+from PIL import Image, ImageDraw
+
 from tests.helpers import fixture_image, make_daemon_mediator
 
 
@@ -37,6 +36,12 @@ class MediatorInputTests(unittest.TestCase):
             self.port.keyboard_reports,
             [bytes([0x05, 0, 0x4C, 0, 0, 0, 0, 0]), bytes(8)],
         )
+
+    def test_key_uses_session_layout(self):
+        # Ziel mit deutscher Belegung: `key y` muss die Y-Taste (Usage 0x1D) drücken.
+        self.mediator.layout("de")
+        self.mediator.key("y", hold=0)
+        self.assertEqual(self.port.keyboard_reports[0], bytes([0, 0, 0x1D, 0, 0, 0, 0, 0]))
 
     def test_key_error_releases_all(self):
         def fail(cmd, payload):

@@ -103,10 +103,6 @@ _DIGIT_USAGE = {
     "1": 0x1E, "2": 0x1F, "3": 0x20, "4": 0x21, "5": 0x22,
     "6": 0x23, "7": 0x24, "8": 0x25, "9": 0x26, "0": 0x27,
 }
-_PUNCT_USAGE = {
-    "-": 0x2D, "=": 0x2E, "[": 0x2F, "]": 0x30, "\\": 0x31,
-    ";": 0x33, "'": 0x34, "`": 0x35, ",": 0x36, ".": 0x37, "/": 0x38,
-}
 
 
 def _single(mods: int, usage: int) -> tuple[tuple[int, int], ...]:
@@ -275,10 +271,6 @@ def get_layout(name: str) -> Mapping[str, tuple[tuple[int, int], ...]]:
     return _layout_table(key)
 
 
-def char_chords(layout: str, char: str) -> tuple[tuple[int, int], ...]:
-    return tuple(text_chords(layout, char))
-
-
 def text_chords(layout: str, text: str) -> list[tuple[int, int]]:
     mapping = get_layout(layout)
     chords: list[tuple[int, int]] = []
@@ -292,17 +284,22 @@ def text_chords(layout: str, text: str) -> list[tuple[int, int]]:
     return chords
 
 
-def parse_key_spec(spec: str) -> tuple[int, list[int]]:
-    """Parst z. B. 'ctrl+alt+Delete' in Modifier-Maske und HID-Usages."""
+def parse_key_spec(spec: str, layout: str = "us") -> tuple[int, list[int]]:
+    """Parst z. B. 'ctrl+alt+Delete' in Modifier-Maske und HID-Usages.
+
+    Einzelne Zeichen folgen dem Layout des Ziels (im Layout de ergibt `z` die
+    Taste rechts neben T); benannte Tasten wie `minus` oder `F2` sind physische
+    Tasten und vom Layout unabhängig.
+    """
     if not spec or not spec.strip():
         raise ValueError("Tastenangabe ist leer")
     if spec == "+":
         spec = "plus"
     elif spec.endswith("++"):
         spec = spec[:-2] + "+plus"
+    table = get_layout(layout)
     modifiers = 0
     keys: list[int] = []
-    us_layout = get_layout("us")
     for raw in spec.split("+"):
         raw_token = raw.strip()
         token = raw_token.lower()
@@ -311,22 +308,24 @@ def parse_key_spec(spec: str) -> tuple[int, list[int]]:
         if token in MODIFIERS:
             modifiers |= MODIFIERS[token]
             continue
-        if token == "plus":
-            chords = us_layout["+"]
-        elif len(raw_token) == 1:
-            chords = us_layout.get(raw_token)
+        if token == "plus" or len(raw_token) == 1:
+            char = "+" if token == "plus" else raw_token
+            chords = table.get(char)
             if chords is None:
-                raise ValueError(f"unbekannte Taste: {raw!r}")
+                raise ValueError(f"unbekannte Taste im Layout {layout!r}: {raw!r}")
+            if len(chords) != 1:
+                raise ValueError(
+                    f"{char!r} ist im Layout {layout!r} eine Tottaste; mit `type` senden"
+                )
+            extra_modifiers, usage = chords[0]
         else:
-            usage = KEY_TOKENS.get(token)
-            if usage is None:
+            if token not in KEY_TOKENS:
                 raise ValueError(f"unbekannte Taste: {raw!r}")
-            chords = ((0, usage),)
-        for extra_modifiers, usage in chords:
-            modifiers |= extra_modifiers
-            if usage in keys:
-                raise ValueError(f"Taste mehrfach angegeben: {raw!r}")
-            keys.append(usage)
+            extra_modifiers, usage = 0, KEY_TOKENS[token]
+        modifiers |= extra_modifiers
+        if usage in keys:
+            raise ValueError(f"Taste mehrfach angegeben: {raw!r}")
+        keys.append(usage)
     if not keys:
         raise ValueError(f"keine Nicht-Modifier-Taste in {spec!r}")
     if len(keys) > 6:

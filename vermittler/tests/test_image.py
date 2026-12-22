@@ -2,8 +2,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from PIL import Image
-
 from crashcart_mediator.errors import MediatorError
 from crashcart_mediator.image_ops import (
     difference_ratio,
@@ -11,6 +9,8 @@ from crashcart_mediator.image_ops import (
     save_screenshot,
     scale_for_agent,
 )
+from PIL import Image
+
 from tests.helpers import fixture_image, make_daemon_mediator
 
 
@@ -24,6 +24,26 @@ class PlaceholderTests(unittest.TestCase):
         for name in ("desktop_valid.png", "dark_valid.png", "green_valid.png", "dark_text_valid.png"):
             with self.subTest(name=name):
                 self.assertFalse(is_placeholder(fixture_image(name)))
+
+    def test_dark_screens_with_little_content_are_valid(self):
+        # Boot-Phasen zeigen oft nur eine Zeile oder einen Cursor auf Schwarz;
+        # das ist ein echtes Bild, kein Platzhalter.
+        from PIL import ImageDraw
+
+        def black_with(draw_content):
+            image = Image.new("RGB", (1920, 1080))
+            draw_content(ImageDraw.Draw(image))
+            return image
+
+        cases = {
+            "Cursor": lambda d: d.rectangle([8, 8, 15, 23], fill=(170, 170, 170)),
+            "GRUB-Zeile": lambda d: d.text((0, 0), "Loading Linux 6.1.0 ...", fill=(170, 170, 170)),
+            "dunkelblauer Text": lambda d: d.text((0, 0), "Booting from USB", fill=(0, 0, 170)),
+        }
+        for name, draw_content in cases.items():
+            with self.subTest(name=name):
+                self.assertFalse(is_placeholder(black_with(draw_content)))
+        self.assertTrue(is_placeholder(Image.new("RGB", (1920, 1080), (7, 7, 7))))
 
     def test_scaling_and_difference(self):
         image = fixture_image("desktop_valid.png")

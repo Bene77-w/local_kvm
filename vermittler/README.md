@@ -18,19 +18,25 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   Erstaufrufe starten den Daemon nur einmal.
 - **Not-Aus:** Bricht der Client ab (Strg+C, Timeout), bemerkt der Daemon
   die getrennte Verbindung, beendet die laufende Eingabe und gibt alles frei.
-- **Daemon** (`crashcart_mediator/daemon.py`) verarbeitet Anfragen
-  nacheinander (Serialisierung), hält eine Steuerungs-Lease (300 s ohne
-  Aktivität) für höchstens einen aktiven Agenten und gibt bei Fehlern sowie
-  beim Beenden alle Tasten und Maustasten frei. Eingaben brauchen eine
-  Agentenkennung (`CRASHCART_CONTROLLER`), Lesebefehle und die
-  Not-Freigabe `release` nicht; `release` übernimmt keine Lease. `ustreamer`
-  und Vorschau enden mit dem Daemon, auch wenn er hart beendet wird.
+  `release` aus einer zweiten Shell bricht eine laufende Aktion ebenfalls
+  sofort ab, statt hinter ihr zu warten.
+- **Daemon** (`crashcart_mediator/daemon.py`) nimmt Anfragen parallel an,
+  führt sie aber nacheinander aus (Serialisierung), hält eine
+  Steuerungs-Lease (300 s ohne Aktivität) für höchstens einen aktiven
+  Agenten und gibt bei Fehlern sowie beim Beenden alle Tasten und
+  Maustasten frei. Eingaben und `stop` brauchen eine Agentenkennung
+  (`CRASHCART_CONTROLLER`) und sind gesperrt, solange ein anderer Agent
+  steuert; Lesebefehle und die Not-Freigabe `release` nicht, `release`
+  übernimmt keine Lease. `ustreamer` und Vorschau enden mit dem Daemon, auch
+  wenn er hart beendet wird.
 - **Capture** (`crashcart_mediator/capture.py`) startet `ustreamer`
   (`--format=MJPEG --resolution=1920x1080 --desired-fps=30`) auf
   `127.0.0.1:8080` und holt Snapshots per HTTP. Platzhalter-Frames
   (schwarz/grün/„NO SIGNAL“) und Bilder, die `ustreamer` als offline meldet
   (`X-UStreamer-Online: false`), werden verworfen und nie als Screenshot
-  ausgeliefert.
+  ausgeliefert. Als schwarzer Platzhalter gilt nur ein Bild, in dem
+  weniger als 8 Pixel heller als 40 sind; ein Cursor oder eine einzelne
+  Bootzeile auf Schwarz ist ein gültiges Bild.
 - **MS2109-Capture-Stick:** Der Stick meldet HPD/EDID am HDMI-Eingang nur,
   solange ein UVC-Videostream geöffnet ist; ohne aktiven Stream bleibt er
   für die Grafikquelle `disconnected` und liefert schwarze Frames. Deshalb
@@ -61,9 +67,14 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   Koordinatenbefehle (`move`, `click`, `double-click`, `right-click`,
   `drag`) prüfen vorher, ob der Bildschirm noch dem Screenshot entspricht
   (Auflösung gleich, höchstens 0,3 % veränderte Bildfelder bei 128×72);
-  sonst Exit-Code `6`. `wait` ändert die Klick-Geometrie nicht.
+  sonst Exit-Code `6`. `wait` ändert die Klick-Geometrie nicht. Bezugsbild
+  und `wait change`-Basis gelten je Agentenkennung: Screenshots eines
+  zuschauenden Agenten verschieben die Klickprüfung des steuernden nicht.
 - **Tastatur** (`keyboard.py`) enthält US- und DE-Layouts; das Layout ist
   Sitzungszustand und wird über `layout` bzw. `type --layout` umgeschaltet.
+  Es gilt für `type` und für einzelne Zeichen in `key`/`repeat` (`key y`
+  ergibt im Layout `de` ein y); benannte Tasten (`F2`, `minus`, `Delete`)
+  sind physische Tasten.
 
 ## Installation
 
@@ -76,6 +87,8 @@ Vorschaufenster zusätzlich GTK3 über PyGObject (`python3-gi`,
 cd local_kvm
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install -r vermittler/requirements.txt
+# für Entwicklung zusätzlich ruff und mypy (prüft scripts/check.sh)
+.venv/bin/pip install -r vermittler/requirements-dev.txt
 ```
 
 Konfiguration über Umgebungsvariablen (Standardwerte in Klammern):

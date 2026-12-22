@@ -20,6 +20,14 @@ else
 fi
 "$py" -m py_compile firmware/tools/ch9329_send.py
 
+if "$py" -m ruff --version >/dev/null 2>&1 && "$py" -m mypy --version >/dev/null 2>&1; then
+    echo "==> Statische Prüfung: ruff, mypy"
+    "$py" -m ruff check vermittler firmware/tools
+    (cd vermittler && "$py" -m mypy --ignore-missing-imports crashcart_mediator)
+else
+    echo "==> ruff/mypy nicht installiert (vermittler/requirements-dev.txt); statische Prüfung übersprungen" >&2
+fi
+
 echo "==> Python-Tests: Vermittler"
 "$py" -m compileall -q vermittler/crashcart_mediator vermittler/tests
 PYTHONPATH=vermittler "$py" -m unittest discover -s vermittler/tests -t vermittler

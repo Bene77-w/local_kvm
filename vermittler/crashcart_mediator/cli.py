@@ -8,7 +8,7 @@ import math
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from .client import send_request
 from .daemon import run_production_daemon
@@ -16,7 +16,7 @@ from .errors import MediatorError
 
 
 class JsonArgumentParser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
         print(json.dumps({"ok": False, "error": message, "kind": "invalid"}, ensure_ascii=False))
         raise SystemExit(2)
 

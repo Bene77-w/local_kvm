@@ -14,6 +14,7 @@ from crashcart_mediator import cli
 from crashcart_mediator.client import send_request, socket_path
 from crashcart_mediator.daemon import MediatorDaemon
 from crashcart_mediator.errors import EXIT_CODES, MediatorError
+
 from tests.helpers import fixture_image, make_daemon_mediator
 
 
@@ -79,8 +80,18 @@ class DaemonSocketTests(unittest.TestCase):
                 )
                 self.assertTrue(released_all["released"])
 
+                # Beenden schaltet den Capture-Stream ab: nur der steuernde Agent darf es.
+                with self.assertRaises(MediatorError) as ctx:
+                    send_request(
+                        "stop", {}, controller="agent-a",
+                        state_dir=tmp, auto_start=False, timeout=5.0,
+                    )
+                self.assertEqual(ctx.exception.kind, "busy")
+                with self.assertRaises(MediatorError) as ctx:
+                    send_request("stop", {}, state_dir=tmp, auto_start=False, timeout=5.0)
+                self.assertEqual(ctx.exception.kind, "invalid")
                 stopped = send_request(
-                    "stop", {}, controller="agent-a",
+                    "stop", {}, controller="agent-b",
                     state_dir=tmp, auto_start=False, timeout=5.0,
                 )
                 self.assertTrue(stopped["stopped"])
@@ -140,6 +151,71 @@ class DaemonCancellationTests(unittest.TestCase):
                 thread.join(timeout=3.0)
 
 
+class DaemonEmergencyReleaseTests(unittest.TestCase):
+    def test_release_from_second_client_aborts_running_hold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mediator, port, _ = make_daemon_mediator(tmp, [fixture_image("desktop_valid.png")])
+            _, thread = _start_daemon(tmp, mediator)
+            outcome: dict = {}
+
+            def hold_key():
+                try:
+                    send_request(
+                        "key", {"spec": "a", "hold": 30}, controller="agent-a",
+                        state_dir=tmp, auto_start=False, timeout=40.0,
+                    )
+                except MediatorError as exc:
+                    outcome["error"] = exc
+
+            holder = threading.Thread(target=hold_key)
+            holder.start()
+            try:
+                deadline = time.monotonic() + 3.0
+                while not port.keyboard_reports and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(port.keyboard_reports)
+
+                started = time.monotonic()
+                released = send_request(
+                    "release", {}, state_dir=tmp, auto_start=False, timeout=5.0
+                )
+                self.assertTrue(released["released"])
+                # Wartet nicht die 30 s Haltezeit ab.
+                self.assertLess(time.monotonic() - started, 2.0)
+                holder.join(timeout=3.0)
+                self.assertFalse(holder.is_alive())
+                self.assertEqual(outcome["error"].kind, "cancelled")
+                self.assertEqual(port.keyboard_reports[-1], bytes(8))
+            finally:
+                send_request("stop", {}, controller="agent-a", state_dir=tmp,
+                             auto_start=False, timeout=5.0)
+                thread.join(timeout=3.0)
+                holder.join(timeout=3.0)
+
+
+class DaemonScreenViewTests(unittest.TestCase):
+    def test_observer_screenshot_does_not_reset_controller_click_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            desktop = fixture_image("desktop_valid.png")
+            mediator, port, capture = make_daemon_mediator(tmp, [desktop])
+            daemon = MediatorDaemon(mediator, tmp)
+            daemon.handle_request(
+                {"action": "screenshot", "params": {"timeout": 1.0}, "controller": "a"}
+            )
+            # Das Bild ändert sich, ein zuschauender Agent holt einen Screenshot.
+            capture.set(fixture_image("green_valid.png"))
+            daemon.handle_request(
+                {"action": "screenshot", "params": {"timeout": 1.0}, "controller": "watcher"}
+            )
+            # Der steuernde Agent hat das neue Bild nie gesehen: sein Klick ist veraltet.
+            with self.assertRaises(MediatorError) as ctx:
+                daemon.handle_request(
+                    {"action": "click", "params": {"x": 10, "y": 10}, "controller": "a"}
+                )
+            self.assertEqual(ctx.exception.kind, "stale")
+            self.assertEqual(port.abs_reports, [])
+
+
 class _InProcessDaemon:
     """Wie ein gestarteter Daemon-Prozess, läuft aber als Thread mit Fake-Hardware."""
 
@@ -194,7 +270,9 @@ class ClientAutoStartTests(unittest.TestCase):
                 self.assertEqual(len(results), 3)
                 self.assertEqual(len(spawned), 1)
             finally:
-                send_request("stop", {}, state_dir=tmp, auto_start=False, timeout=5.0)
+                send_request(
+                    "stop", {}, controller="test", state_dir=tmp, auto_start=False, timeout=5.0
+                )
                 for process in spawned:
                     process.thread.join(timeout=3.0)
 
@@ -219,7 +297,9 @@ class ClientAutoStartTests(unittest.TestCase):
                 self.assertIn("usb_ready", result)
                 self.assertEqual(len(spawned), 2)
             finally:
-                send_request("stop", {}, state_dir=tmp, auto_start=False, timeout=5.0)
+                send_request(
+                    "stop", {}, controller="test", state_dir=tmp, auto_start=False, timeout=5.0
+                )
                 spawned[-1].thread.join(timeout=3.0)
 
     def test_failed_daemon_start_reports_its_log(self):
@@ -267,6 +347,24 @@ class DaemonControllerAndSerializationTests(unittest.TestCase):
             self.assertGreater(len(port.keyboard_reports), reports_before)
             self.assertEqual(port.keyboard_reports[-1][0], 0)
             self.assertEqual(daemon.active_controller, "a")
+
+    def test_wrong_parameter_types_are_invalid_not_internal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mediator, port, _ = make_daemon_mediator(tmp, [fixture_image("desktop_valid.png")])
+            daemon = MediatorDaemon(mediator, tmp)
+            for action, params in (
+                ("type", {"text": 5}),
+                ("key", {"spec": ["a"]}),
+                ("layout", {"layout": 1}),
+                ("key", {}),
+            ):
+                with self.subTest(action=action, params=params):
+                    with self.assertRaises(MediatorError) as ctx:
+                        daemon.handle_request(
+                            {"action": action, "params": params, "controller": "a"}
+                        )
+                    self.assertEqual(ctx.exception.kind, "invalid")
+            self.assertEqual(port.keyboard_reports, [])
 
     def test_invalid_command_does_not_claim_lease(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -9,10 +9,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from crashcart_mediator import daemon, preview as preview_module
+from crashcart_mediator import daemon
+from crashcart_mediator import preview as preview_module
 from crashcart_mediator.client import send_request, socket_path
 from crashcart_mediator.preview import PreviewProcess, preview_enabled
 from crashcart_mediator.serial_port import Ch9329Client
+
 from tests.helpers import FakeCapture, FakeCh9329ComPort, fixture_image
 
 

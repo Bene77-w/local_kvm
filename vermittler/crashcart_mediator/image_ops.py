@@ -5,13 +5,18 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from .geometry import MAX_SCREENSHOT_WIDTH, scale_dimensions
 
 _PLACEHOLDER_SIZE = (64, 36)
 _DIFF_SIZE = (64, 36)
 _NO_SIGNAL_ASSET = Path(__file__).with_name("assets") / "no_signal.png"
+# Der schwarze MS2109-Platzhalter ist gleichförmig dunkel (gemessen: Wert 7).
+# Schon ein Cursor oder eine kurze Textzeile hebt sich davon ab; deshalb wird
+# auf dem vollen Bild gezählt, ein verkleinertes Vorschaubild mittelt sie weg.
+_DARK_LEVEL = 40
+_MIN_CONTENT_PIXELS = 8
 
 
 @lru_cache(maxsize=1)
@@ -41,7 +46,7 @@ def _is_no_signal_match(luminance: list[float]) -> bool:
     variance_image = 0.0
     variance_template = 0.0
     absolute_difference = 0.0
-    for value, reference in zip(luminance, template):
+    for value, reference in zip(luminance, template, strict=True):
         diff_image = value - mean_image
         diff_template = reference - mean_template
         numerator += diff_image * diff_template
@@ -58,19 +63,19 @@ def _is_no_signal_match(luminance: list[float]) -> bool:
 
 def is_placeholder(image: Image.Image) -> bool:
     """Erkennt schwarze, grüne oder „NO SIGNAL“-Platzhalter-Frames des MS2109."""
-    thumb = image.convert("RGB").resize(_PLACEHOLDER_SIZE)
+    rgb = image.convert("RGB")
+    if _is_uniformly_dark(rgb):
+        return True
+    thumb = rgb.resize(_PLACEHOLDER_SIZE)
     pixels = list(thumb.getdata())
     count = len(pixels)
     if count == 0:
         return True
-    dark = 0
     green = 0
     luminance: list[float] = []
     luminance_sum = 0.0
     luminance_sq_sum = 0.0
     for red, green_channel, blue in pixels:
-        if max(red, green_channel, blue) <= 32:
-            dark += 1
         if (
             green_channel >= 80
             and green_channel >= red + 30
@@ -83,16 +88,17 @@ def is_placeholder(image: Image.Image) -> bool:
         luminance_sq_sum += value * value
     mean = luminance_sum / count
     variance = max(0.0, luminance_sq_sum / count - mean * mean)
-    stddev = variance ** 0.5
+    if green / count >= 0.95 and variance ** 0.5 <= 45:
+        return True
+    return _is_no_signal_match(luminance)
 
-    dark_fraction = dark / count
-    if dark_fraction >= 0.999 and mean <= 24 and stddev <= 2.0:
-        return True
-    if green / count >= 0.95 and stddev <= 45:
-        return True
-    if _is_no_signal_match(luminance):
-        return True
-    return False
+
+def _is_uniformly_dark(rgb: Image.Image) -> bool:
+    """True, wenn kaum ein Pixel heller als der schwarze Platzhalter ist."""
+    red, green, blue = rgb.split()
+    brightest_channel = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    bright_pixels = sum(brightest_channel.histogram()[_DARK_LEVEL + 1:])
+    return bright_pixels < _MIN_CONTENT_PIXELS
 
 
 def scale_for_agent(image: Image.Image, max_width: int = MAX_SCREENSHOT_WIDTH) -> Image.Image:
@@ -123,7 +129,7 @@ def difference_ratio(
     if count == 0:
         return 0.0
     changed = 0
-    for (ar, ag, ab), (br, bg, bb) in zip(a_pixels, b_pixels):
+    for (ar, ag, ab), (br, bg, bb) in zip(a_pixels, b_pixels, strict=True):
         if max(abs(ar - br), abs(ag - bg), abs(ab - bb)) > 24:
             changed += 1
     return changed / count
