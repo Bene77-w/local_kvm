@@ -15,7 +15,7 @@ from typing import Protocol
 from PIL import Image
 
 from .errors import MediatorError, NoSignalError
-from .lifetime import die_with_parent
+from .lifetime import die_with_parent, stop_process
 
 DEFAULT_CAPTURE_DEVICE = "/dev/v4l/by-id/usb-MACROSILICON_USB_Video-video-index0"
 DEFAULT_USTREAMER = "ustreamer"
@@ -85,49 +85,29 @@ class UstreamerCapture:
 
         deadline = time.monotonic() + self.startup_timeout
         last_error: Exception | None = None
-        while time.monotonic() < deadline:
-            if process.poll() is not None:
-                self.stop()
-                raise MediatorError(
-                    f"ustreamer wurde beendet (Exit-Code {process.returncode})",
-                    "hardware",
-                )
+        while time.monotonic() < deadline and process.poll() is None:
             try:
                 # Auch ein Offline-Bild zählt: fehlendes HDMI-Signal ist kein Hardwaredefekt.
                 raw, _online = self._snapshot_bytes(0.5)
                 Image.open(io.BytesIO(raw)).verify()
             except Exception as exc:  # noqa: BLE001 - Startphase: Retry bis Timeout
-                if process.poll() is not None:
-                    self.stop()
-                    raise MediatorError(
-                        f"ustreamer wurde beendet (Exit-Code {process.returncode}): {exc}",
-                        "hardware",
-                    ) from exc
                 last_error = exc
                 time.sleep(0.1)
                 continue
-            if process.poll() is not None:
-                self.stop()
-                raise MediatorError(
-                    f"ustreamer wurde beendet (Exit-Code {process.returncode})",
-                    "hardware",
-                )
-            return
+            # Antwortet ein fremder ustreamer auf dem Port, ist unserer evtl. schon beendet.
+            if process.poll() is None:
+                return
+        exit_code = process.poll()
         self.stop()
+        if exit_code is not None:
+            detail = f": {last_error}" if last_error else ""
+            raise MediatorError(f"ustreamer wurde beendet (Exit-Code {exit_code}){detail}", "hardware")
         raise MediatorError(f"Capture-Stick liefert kein Bild: {last_error}", "hardware")
 
     def stop(self) -> None:
-        process = self._process
-        self._process = None
-        if process is None:
-            return
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=1.0)
+        process, self._process = self._process, None
+        if process is not None:
+            stop_process(process)
 
     def _snapshot_bytes(self, timeout: float) -> tuple[bytes, bool]:
         """Liefert JPEG-Daten und ob ustreamer ein echtes Eingangssignal meldet."""

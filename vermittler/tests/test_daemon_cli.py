@@ -546,6 +546,21 @@ class CliTests(unittest.TestCase):
             params = patched.call_args.kwargs["params"]
             self.assertEqual(params["output"], str(Path(tmp) / "bild.png"))
 
+    def test_cli_arguments_become_action_params(self):
+        cases = [
+            (["click", "10", "20"], "click", {"x": 10, "y": 20, "button": "left", "hold": 0.05}),
+            (["move", "1", "2"], "move", {"x": 1, "y": 2}),
+            (["layout"], "layout", {}),
+            (["wait", "stable", "--timeout", "2"], "wait_stable", {"timeout": 2.0, "interval": 0.1}),
+            (["type", "ab"], "type", {"text": "ab", "hold": 0.04, "delay": 0.0}),
+        ]
+        for argv, action, params in cases:
+            with self.subTest(argv=argv):
+                code, _, patched = self._run(argv, return_value={})
+                self.assertEqual(code, 0)
+                self.assertEqual(patched.call_args.args[0], action)
+                self.assertEqual(patched.call_args.kwargs["params"], params)
+
     def test_cli_actions_are_forwarded(self):
         cases = [
             (["double-click", "10", "20"], "double_click"),

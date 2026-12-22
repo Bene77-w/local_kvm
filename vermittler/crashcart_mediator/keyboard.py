@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from functools import lru_cache
 from types import MappingProxyType
 
 from .protocol import (
@@ -96,179 +95,71 @@ KEY_TOKENS = {
     "nonusbackslash": 0x64,
 }
 
-_LETTER_USAGE = {
-    chr(ord("a") + i): 0x04 + i for i in range(26)
+Chords = tuple[tuple[int, int], ...]
+
+_LETTERS = {chr(ord("a") + i): 0x04 + i for i in range(26)}
+_BASE_KEYS = {
+    **{str(digit): 0x1E + (digit - 1) % 10 for digit in range(10)},
+    " ": 0x2C, "\n": 0x28, "\t": 0x2B,
 }
-_DIGIT_USAGE = {
-    "1": 0x1E, "2": 0x1F, "3": 0x20, "4": 0x21, "5": 0x22,
-    "6": 0x23, "7": 0x24, "8": 0x25, "9": 0x26, "0": 0x27,
+
+
+def _build_layout(
+    letters: dict[str, int], keys: dict[int, dict[str, int]], dead: dict[str, Chords]
+) -> Mapping[str, Chords]:
+    """Baut eine Zeichentabelle aus Buchstaben, Ziffern und Zeichen je Modifier."""
+    table: dict[str, Chords] = {ch: ((0, usage),) for ch, usage in {**_BASE_KEYS, **letters}.items()}
+    table.update({ch.upper(): ((MOD_LSHIFT, usage),) for ch, usage in letters.items()})
+    for mods, chars in keys.items():
+        table.update({ch: ((mods, usage),) for ch, usage in chars.items()})
+    table.update(dead)
+    return MappingProxyType(table)
+
+
+_SHIFTED_DIGITS_US = dict(zip("!@#$%^&*()", range(0x1E, 0x28), strict=True))
+_SHIFTED_DIGITS_DE = dict(zip('!"§$%&/()=', range(0x1E, 0x28), strict=True))
+_SPACE = (0, 0x2C)
+
+LAYOUTS = {
+    "us": _build_layout(
+        _LETTERS,
+        {
+            0: {"-": 0x2D, "=": 0x2E, "[": 0x2F, "]": 0x30, "\\": 0x31,
+                ";": 0x33, "'": 0x34, "`": 0x35, ",": 0x36, ".": 0x37, "/": 0x38},
+            MOD_LSHIFT: {"_": 0x2D, "+": 0x2E, "{": 0x2F, "}": 0x30, "|": 0x31,
+                         ":": 0x33, '"': 0x34, "~": 0x35, "<": 0x36, ">": 0x37, "?": 0x38,
+                         **_SHIFTED_DIGITS_US},
+        },
+        {},
+    ),
+    "de": _build_layout(
+        {**_LETTERS, "y": 0x1D, "z": 0x1C},
+        {
+            0: {"ß": 0x2D, "ü": 0x2F, "+": 0x30, "#": 0x31, "ö": 0x33, "ä": 0x34,
+                ",": 0x36, ".": 0x37, "-": 0x38, "<": 0x64},
+            MOD_LSHIFT: {"?": 0x2D, "Ü": 0x2F, "*": 0x30, "'": 0x31, "Ö": 0x33, "Ä": 0x34,
+                         "°": 0x35, ";": 0x36, ":": 0x37, "_": 0x38, ">": 0x64,
+                         **_SHIFTED_DIGITS_DE},
+            MOD_RALT: {"€": 0x08, "µ": 0x10, "@": 0x14, "{": 0x24, "[": 0x25, "]": 0x26,
+                       "}": 0x27, "\\": 0x2D, "~": 0x30, "|": 0x64},
+        },
+        {
+            # Tottasten: das Zeichen erscheint erst mit der folgenden Leertaste.
+            "^": ((0, 0x35), _SPACE),
+            "`": ((MOD_LSHIFT, 0x2E), _SPACE),
+            "´": ((0, 0x2E), _SPACE),
+            "£": ((MOD_RALT | MOD_LSHIFT, 0x20),),
+        },
+    ),
 }
 
 
-def _single(mods: int, usage: int) -> tuple[tuple[int, int], ...]:
-    return ((mods, usage),)
-
-
-def _us_layout() -> dict[str, tuple[tuple[int, int], ...]]:
-    layout: dict[str, tuple[tuple[int, int], ...]] = {}
-    for ch, usage in _LETTER_USAGE.items():
-        layout[ch] = _single(0, usage)
-        layout[ch.upper()] = _single(MOD_LSHIFT, usage)
-    for ch, usage in _DIGIT_USAGE.items():
-        layout[ch] = _single(0, usage)
-    shifted_digits = {
-        "!": "1", "@": "2", "#": "3", "$": "4", "%": "5",
-        "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
-    }
-    for ch, digit in shifted_digits.items():
-        layout[ch] = _single(MOD_LSHIFT, _DIGIT_USAGE[digit])
-    unshifted_punct = {
-        "-": 0x2D, "=": 0x2E, "[": 0x2F, "]": 0x30, "\\": 0x31,
-        ";": 0x33, "'": 0x34, "`": 0x35, ",": 0x36, ".": 0x37, "/": 0x38,
-    }
-    shifted_punct = {
-        "_": 0x2D, "+": 0x2E, "{": 0x2F, "}": 0x30, "|": 0x31,
-        ":": 0x33, '"': 0x34, "~": 0x35, "<": 0x36, ">": 0x37, "?": 0x38,
-    }
-    for ch, usage in unshifted_punct.items():
-        layout[ch] = _single(0, usage)
-    for ch, usage in shifted_punct.items():
-        layout[ch] = _single(MOD_LSHIFT, usage)
-    layout[" "] = _single(0, 0x2C)
-    layout["\n"] = _single(0, 0x28)
-    layout["\t"] = _single(0, 0x2B)
-    return layout
-
-
-def _de_layout() -> dict[str, tuple[tuple[int, int], ...]]:
-    return {
-    '\t': ((0x00, 0x2B),),
-    '\n': ((0x00, 0x28),),
-    ' ': ((0x00, 0x2C),),
-    '!': ((0x02, 0x1E),),
-    '"': ((0x02, 0x1F),),
-    '#': ((0x00, 0x31),),
-    '$': ((0x02, 0x21),),
-    '%': ((0x02, 0x22),),
-    '&': ((0x02, 0x23),),
-    "'": ((0x02, 0x31),),
-    '(': ((0x02, 0x25),),
-    ')': ((0x02, 0x26),),
-    '*': ((0x02, 0x30),),
-    '+': ((0x00, 0x30),),
-    ',': ((0x00, 0x36),),
-    '-': ((0x00, 0x38),),
-    '.': ((0x00, 0x37),),
-    '/': ((0x02, 0x24),),
-    '0': ((0x00, 0x27),),
-    '1': ((0x00, 0x1E),),
-    '2': ((0x00, 0x1F),),
-    '3': ((0x00, 0x20),),
-    '4': ((0x00, 0x21),),
-    '5': ((0x00, 0x22),),
-    '6': ((0x00, 0x23),),
-    '7': ((0x00, 0x24),),
-    '8': ((0x00, 0x25),),
-    '9': ((0x00, 0x26),),
-    ':': ((0x02, 0x37),),
-    ';': ((0x02, 0x36),),
-    '<': ((0x00, 0x64),),
-    '=': ((0x02, 0x27),),
-    '>': ((0x02, 0x64),),
-    '?': ((0x02, 0x2D),),
-    '@': ((0x40, 0x14),),
-    'A': ((0x02, 0x04),),
-    'B': ((0x02, 0x05),),
-    'C': ((0x02, 0x06),),
-    'D': ((0x02, 0x07),),
-    'E': ((0x02, 0x08),),
-    'F': ((0x02, 0x09),),
-    'G': ((0x02, 0x0A),),
-    'H': ((0x02, 0x0B),),
-    'I': ((0x02, 0x0C),),
-    'J': ((0x02, 0x0D),),
-    'K': ((0x02, 0x0E),),
-    'L': ((0x02, 0x0F),),
-    'M': ((0x02, 0x10),),
-    'N': ((0x02, 0x11),),
-    'O': ((0x02, 0x12),),
-    'P': ((0x02, 0x13),),
-    'Q': ((0x02, 0x14),),
-    'R': ((0x02, 0x15),),
-    'S': ((0x02, 0x16),),
-    'T': ((0x02, 0x17),),
-    'U': ((0x02, 0x18),),
-    'V': ((0x02, 0x19),),
-    'W': ((0x02, 0x1A),),
-    'X': ((0x02, 0x1B),),
-    'Y': ((0x02, 0x1D),),
-    'Z': ((0x02, 0x1C),),
-    '[': ((0x40, 0x25),),
-    '\\': ((0x40, 0x2D),),
-    ']': ((0x40, 0x26),),
-    '^': ((0x00, 0x35), (0x00, 0x2C),),
-    '_': ((0x02, 0x38),),
-    '`': ((0x02, 0x2E), (0x00, 0x2C),),
-    'a': ((0x00, 0x04),),
-    'b': ((0x00, 0x05),),
-    'c': ((0x00, 0x06),),
-    'd': ((0x00, 0x07),),
-    'e': ((0x00, 0x08),),
-    'f': ((0x00, 0x09),),
-    'g': ((0x00, 0x0A),),
-    'h': ((0x00, 0x0B),),
-    'i': ((0x00, 0x0C),),
-    'j': ((0x00, 0x0D),),
-    'k': ((0x00, 0x0E),),
-    'l': ((0x00, 0x0F),),
-    'm': ((0x00, 0x10),),
-    'n': ((0x00, 0x11),),
-    'o': ((0x00, 0x12),),
-    'p': ((0x00, 0x13),),
-    'q': ((0x00, 0x14),),
-    'r': ((0x00, 0x15),),
-    's': ((0x00, 0x16),),
-    't': ((0x00, 0x17),),
-    'u': ((0x00, 0x18),),
-    'v': ((0x00, 0x19),),
-    'w': ((0x00, 0x1A),),
-    'x': ((0x00, 0x1B),),
-    'y': ((0x00, 0x1D),),
-    'z': ((0x00, 0x1C),),
-    '{': ((0x40, 0x24),),
-    '|': ((0x40, 0x64),),
-    '}': ((0x40, 0x27),),
-    '~': ((0x40, 0x30),),
-    '£': ((0x42, 0x20),),
-    '§': ((0x02, 0x20),),
-    '°': ((0x02, 0x35),),
-    '´': ((0x00, 0x2E), (0x00, 0x2C),),
-    'µ': ((0x40, 0x10),),
-    'Ä': ((0x02, 0x34),),
-    'Ö': ((0x02, 0x33),),
-    'Ü': ((0x02, 0x2F),),
-    'ß': ((0x00, 0x2D),),
-    'ä': ((0x00, 0x34),),
-    'ö': ((0x00, 0x33),),
-    'ü': ((0x00, 0x2F),),
-    '€': ((0x40, 0x08),),
-    }
-
-
-LAYOUTS = {"us": _us_layout, "de": _de_layout}
-
-
-@lru_cache(maxsize=None)
-def _layout_table(key: str) -> Mapping[str, tuple[tuple[int, int], ...]]:
-    return MappingProxyType(LAYOUTS[key]())
-
-
-def get_layout(name: str) -> Mapping[str, tuple[tuple[int, int], ...]]:
-    """Liefert die (einmal aufgebaute, unveränderliche) Zeichentabelle eines Layouts."""
-    key = name.lower()
-    if key not in LAYOUTS:
-        raise ValueError(f"unbekanntes Tastaturlayout: {name!r} (erlaubt: us, de)")
-    return _layout_table(key)
+def get_layout(name: str) -> Mapping[str, Chords]:
+    """Liefert die unveränderliche Zeichentabelle eines Layouts."""
+    try:
+        return LAYOUTS[name.lower()]
+    except KeyError:
+        raise ValueError(f"unbekanntes Tastaturlayout: {name!r} (erlaubt: us, de)") from None
 
 
 def text_chords(layout: str, text: str) -> list[tuple[int, int]]:

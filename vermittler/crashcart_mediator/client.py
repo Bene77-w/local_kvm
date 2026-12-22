@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import fcntl
 import json
-import math
 import os
 import socket
 import subprocess
@@ -77,39 +76,23 @@ def spawn_daemon(state_dir: Path) -> subprocess.Popen[bytes]:
 
 
 def _exchange_once(sock_path: Path, payload: dict, timeout: float) -> dict:
-    try:
-        if not math.isfinite(timeout) or timeout <= 0:
-            raise MediatorError("Timeout muss eine positive, endliche Zahl sein", "invalid")
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    except OverflowError as exc:
-        raise MediatorError(f"ungültiger Timeout: {exc}", "invalid") from exc
-    try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
         try:
-            sock.settimeout(timeout)
             sock.connect(str(sock_path))
-        except OverflowError as exc:
-            raise MediatorError(f"ungültiger Timeout: {exc}", "invalid") from exc
-        except (FileNotFoundError, ConnectionRefusedError, OSError) as exc:
+        except OSError as exc:
             raise _ConnectFailed(exc) from exc
         try:
             sock.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
             chunks = bytearray()
-            while True:
-                data = sock.recv(4096)
-                if not data:
-                    break
+            while b"\n" not in chunks and (data := sock.recv(4096)):
                 chunks.extend(data)
-                if b"\n" in data:
-                    break
-        except socket.timeout as exc:
+        except TimeoutError as exc:
             raise MediatorError("Timeout beim Warten auf den Vermittler", "timeout") from exc
         except OSError as exc:
             raise MediatorError(f"Verbindungsfehler zum Vermittler: {exc}", "hardware") from exc
-        line = bytes(chunks).split(b"\n", 1)[0]
-    finally:
-        sock.close()
     try:
-        response = json.loads(line.decode("utf-8"))
+        response = json.loads(bytes(chunks).split(b"\n", 1)[0].decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise MediatorError(f"ungültige Daemon-Antwort: {exc}", "hardware") from exc
     if not isinstance(response, dict):
@@ -174,10 +157,6 @@ def send_request(
     auto_start: bool = True,
     startup_timeout: float = 12.0,
 ) -> dict:
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise MediatorError("Timeout muss eine positive, endliche Zahl sein", "invalid")
-    if not math.isfinite(startup_timeout) or startup_timeout <= 0:
-        raise MediatorError("startup_timeout muss positiv und endlich sein", "invalid")
     directory = resolve_state_dir(str(state_dir) if state_dir else None)
     sock_path = socket_path(directory)
     payload = {

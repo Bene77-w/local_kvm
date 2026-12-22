@@ -106,15 +106,14 @@ absichtlich über DTR/RTS fährt. Host-Software soll deshalb:
 - DTR/RTS nicht als Reset- oder Boot-Sequenz toggeln (das ist nur fürs
   Flashen nötig).
 
-## Testwerkzeug
+## Manuelle Hardwaretests
 
-`firmware/tools/ch9329_send.py` ist ein kleines UART-Werkzeug für manuelle
-Hardwaretests (nutzt `pyserial`, z. B. aus der ESP-IDF-Python-Umgebung):
+Für Tastatur, Maus und GET_INFO genügt die Vermittler-CLI
+(`vermittler/bin/crashcart info`, `key a`, `repeat F2 --duration 8`). Ein
+einzelnes Roh-Frame, etwa um Fehlerantworten zu prüfen, lässt sich bei
+gestopptem Vermittler direkt mit `pyserial` senden:
 
 ```bash
-source ~/esp/esp-idf/export.sh
-python firmware/tools/ch9329_send.py info
-python firmware/tools/ch9329_send.py key a
-python firmware/tools/ch9329_send.py repeat F2 --duration 8 --interval 0.15
-python firmware/tools/ch9329_send.py raw "57 AB 00 02 08 00 00 04 00 00 00 00 00 10"
+python -c 'import serial; p=serial.Serial("/dev/ttyACM0",9600,timeout=0.5); \
+p.write(bytes.fromhex("57 AB 00 01 00 03")); print(p.read(64).hex(" "))'
 ```

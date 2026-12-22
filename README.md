@@ -56,14 +56,9 @@ vermittler/bin/crashcart info
 ```
 
 Der Daemon startet beim ersten Aufruf selbst, hält den Capture-Stream offen
-und öffnet ein Vorschaufenster. Jede Antwort ist JSON; Exit-Codes: `0`
-Erfolg, `1` interner Fehler, `2` ungültige Eingabe, `3` Timeout, `4`
-Hardware-/Capture-Fehler, `5` anderer Agent steuert, `6` Screenshot veraltet,
-`7` abgebrochen.
-
-Wichtige Umgebungsvariablen (Details in [vermittler/README.md](vermittler/README.md)):
-`CRASHCART_CONTROLLER` (Pflicht für Eingaben), `CRASHCART_STATE_DIR`,
-`CRASHCART_SERIAL_PORT`, `CRASHCART_CAPTURE_DEVICE`, `CRASHCART_PREVIEW`.
+und öffnet ein Vorschaufenster. Jede Antwort ist JSON mit Exit-Code;
+Exit-Codes und Umgebungsvariablen stehen in
+[vermittler/README.md](vermittler/README.md).
 
 ## Betriebsregeln
 

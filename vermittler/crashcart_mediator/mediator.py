@@ -231,6 +231,10 @@ class Mediator:
 
     def _screen_coordinates(self, *points: tuple[float, float]) -> list[tuple[int, int]]:
         """Rechnet Screenshot-Koordinaten um, wenn der Bildschirm noch dem Screenshot entspricht."""
+        points = tuple(
+            (_finite_number(x, "x", minimum=None), _finite_number(y, "y", minimum=None))
+            for x, y in points
+        )
         delivered = self.view.screenshot
         if delivered is None:
             raise MediatorError(
@@ -411,8 +415,6 @@ class Mediator:
             ) from None
 
     def move(self, x: float, y: float) -> dict:
-        x = _finite_number(x, "x", minimum=None)
-        y = _finite_number(y, "y", minimum=None)
         [(abs_x, abs_y)] = self._screen_coordinates((x, y))
         with self._guard():
             self._abs(0, abs_x, abs_y, 0)
@@ -430,8 +432,6 @@ class Mediator:
 
     def click(self, x: float, y: float, button: str = "left", hold: float = 0.05) -> dict:
         hold = _finite_number(hold, "hold")
-        x = _finite_number(x, "x", minimum=None)
-        y = _finite_number(y, "y", minimum=None)
         button_bit = self._button_bit(button)
         [(abs_x, abs_y)] = self._screen_coordinates((x, y))
         with self._guard():
@@ -448,8 +448,6 @@ class Mediator:
     ) -> dict:
         interval = _finite_number(interval, "interval")
         hold = _finite_number(hold, "hold")
-        x = _finite_number(x, "x", minimum=None)
-        y = _finite_number(y, "y", minimum=None)
         button_bit = self._button_bit(button)
         # Einmal prüfen: der erste Klick darf das Bild verändern (z. B. Markierung).
         [(abs_x, abs_y)] = self._screen_coordinates((x, y))
@@ -464,8 +462,6 @@ class Mediator:
 
     def scroll(self, amount: int) -> dict:
         amount = _integer(amount, "amount", minimum=-MAX_SCROLL_AMOUNT, maximum=MAX_SCROLL_AMOUNT)
-        if amount == 0:
-            return {"amount": 0, "abs": [self._abs_x, self._abs_y]}
         remaining = amount
         with self._guard():
             while remaining != 0:

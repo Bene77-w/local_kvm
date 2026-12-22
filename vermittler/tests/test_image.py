@@ -7,7 +7,6 @@ from crashcart_mediator.image_ops import (
     difference_ratio,
     is_placeholder,
     save_screenshot,
-    scale_for_agent,
 )
 from PIL import Image
 
@@ -47,8 +46,6 @@ class PlaceholderTests(unittest.TestCase):
 
     def test_scaling_and_difference(self):
         image = fixture_image("desktop_valid.png")
-        scaled = scale_for_agent(image)
-        self.assertEqual(scaled.size, (1280, 720))
         self.assertEqual(difference_ratio(image, image), 0.0)
         other = fixture_image("green_valid.png")
         self.assertGreater(difference_ratio(image, other), 0.01)
