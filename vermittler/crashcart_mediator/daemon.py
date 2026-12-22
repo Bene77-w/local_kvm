@@ -133,11 +133,13 @@ class MediatorDaemon:
         if action == "release":
             # Not-Freigabe: laufende Aktion sofort abbrechen statt hinter ihr zu warten.
             self._abort_running_action()
+        # Generation bei Annahme festhalten: auch Anfragen, die schon auf den Lock
+        # warten, gelten durch eine spätere Not-Freigabe als abgebrochen.
+        with self._abort_lock:
+            generation = self._abort_generation
         with self._execution_lock:
             if self._stopping:
                 raise MediatorError("Vermittler-Daemon wird beendet", "cancelled")
-            with self._abort_lock:
-                generation = self._abort_generation
 
             def cancelled() -> bool:
                 return self._abort_generation != generation or client_gone()
@@ -206,16 +208,16 @@ class MediatorDaemon:
             # Kinder vor dem Lock beenden: ein Nachfolger soll weder Port noch Vorschau belegt finden.
             if self.preview is not None:
                 self.preview.stop()
-            try:
+            if locked:
                 self.mediator.release_all(raise_on_error=False)
-            finally:
                 try:
-                    self.mediator.capture.stop()
-                finally:
-                    try:
-                        self.mediator.client.close()
-                    except Exception:  # noqa: BLE001 - Aufräumen darf nicht scheitern
-                        pass
+                    self.mediator.client.close()
+                except Exception:  # noqa: BLE001 - Aufräumen darf nicht scheitern
+                    pass
+            # Ohne Lock hängt eine Aktion noch am COM-Port: nicht dazwischenfunken.
+            # Gedrückte Tasten gibt der Firmware-Watchdog nach 2 s frei, den Port
+            # schließt das Prozessende.
+            self.mediator.capture.stop()
         finally:
             if locked:
                 self._execution_lock.release()

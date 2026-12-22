@@ -18,8 +18,8 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   Erstaufrufe starten den Daemon nur einmal.
 - **Not-Aus:** Bricht der Client ab (Strg+C, Timeout), bemerkt der Daemon
   die getrennte Verbindung, beendet die laufende Eingabe und gibt alles frei.
-  `release` aus einer zweiten Shell bricht eine laufende Aktion ebenfalls
-  sofort ab, statt hinter ihr zu warten.
+  `release` aus einer zweiten Shell bricht laufende und wartende Aktionen
+  ebenfalls sofort ab, statt hinter ihnen zu warten.
 - **Daemon** (`crashcart_mediator/daemon.py`) nimmt Anfragen parallel an,
   führt sie aber nacheinander aus (Serialisierung), hält eine
   Steuerungs-Lease (300 s ohne Aktivität) für höchstens einen aktiven

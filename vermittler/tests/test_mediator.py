@@ -243,7 +243,40 @@ class MediatorInputTests(unittest.TestCase):
         with self.assertRaises(MediatorError) as ctx:
             self.mediator.click(10, 10)
         self.assertEqual(ctx.exception.kind, "cancelled")
-        self.assertEqual(self.port.abs_reports, [])
+        # Nur die Freigabe an der bisherigen Position, kein Bewegen, kein Drücken.
+        unchanged = bytes([0x02, 0x00, 0x00, 0x08, 0x00, 0x08, 0x00])
+        self.assertEqual(set(self.port.abs_reports), {unchanged})
+
+    def test_release_after_first_report_stops_further_mouse_input(self):
+        # Not-Freigabe trifft ein, sobald der erste Report gesendet ist: danach
+        # darf nichts mehr bewegt oder gedrückt werden, nur noch freigegeben.
+        actions = {
+            "click": lambda: self.mediator.click(10, 10),
+            "drag": lambda: self.mediator.drag(10, 10, 200, 200),
+            "rclick": lambda: self.mediator.rclick(300, 0),
+            "rmove": lambda: self.mediator.rmove(500, 0),
+            "scroll": lambda: self.mediator.scroll(300),
+        }
+        for name, action in actions.items():
+            with self.subTest(action=name):
+                self.port.abs_reports.clear()
+                self.port.rel_reports.clear()
+                self.port.parsed_commands.clear()
+                self.mediator.is_cancelled = lambda: len(self.port.parsed_commands) >= 1
+                try:
+                    with self.assertRaises(MediatorError) as ctx:
+                        action()
+                finally:
+                    self.mediator.is_cancelled = lambda: False
+                self.assertEqual(ctx.exception.kind, "cancelled")
+                effective = [
+                    report
+                    for report in self.port.abs_reports + self.port.rel_reports
+                    if report[1] != 0 or report[0] == 0x01 and report[2:] != bytes(3)
+                ]
+                # Höchstens der erste Report wirkte; danach kein Tastendruck, kein Schritt.
+                self.assertLessEqual(len(effective), 1, effective)
+                self.assertFalse(any(report[1] for report in self.port.abs_reports + self.port.rel_reports))
 
     def test_click_is_refused_when_screen_changed_since_screenshot(self):
         # LightDM-Fall: Menü klappt auf (ca. 140×70 px bei 1920×1080), Klick ohne neuen Screenshot

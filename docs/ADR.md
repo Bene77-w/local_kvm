@@ -30,7 +30,7 @@ Ohne `--controller`/`CRASHCART_CONTROLLER` lehnt der Daemon Eingaben ab; der fr�
 
 ## Not-Freigabe unterbricht laufende Aktionen
 
-Der Daemon nimmt jede Verbindung in einem eigenen Thread an, führt Aktionen aber weiter nacheinander aus. `release` erhöht vor dem Warten einen Abbruchzähler, den laufende Aktionen bei jeder Warteschleife prüfen; sie brechen mit `cancelled` ab und geben frei. Bei rein serieller Annahme wartete `release` hinter einem `type` oder `key --hold`, also genau dann, wenn es gebraucht wird. Parallele Ausführung kam nicht in Frage, weil sich Befehle am COM-Port nicht überlappen dürfen.
+Der Daemon nimmt jede Verbindung in einem eigenen Thread an, führt Aktionen aber weiter nacheinander aus. `release` erhöht vor dem Warten einen Abbruchzähler. Jede Anfrage merkt sich den Zählerstand bei Annahme und prüft ihn vor jedem Eingabe-Report und in jeder Warteschleife; laufende und schon wartende Aktionen brechen mit `cancelled` ab, nur Freigabe-Reports gehen danach noch hinaus. Bekommt das Beenden den Ausführungslock nicht binnen 5 s, rührt es den COM-Port nicht an und überlässt das Loslassen dem Firmware-Watchdog. Bei rein serieller Annahme wartete `release` hinter einem `type` oder `key --hold`, also genau dann, wenn es gebraucht wird. Parallele Ausführung kam nicht in Frage, weil sich Befehle am COM-Port nicht überlappen dürfen.
 
 ## Klickbezug je Agent
 

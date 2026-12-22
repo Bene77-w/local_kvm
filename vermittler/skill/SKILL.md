@@ -159,9 +159,9 @@ crashcart info
 crashcart release-controller
 ```
 
-- `release` gibt alle Tastatur- und Maustasten frei und bricht eine gerade
-  laufende Aktion (auch eines anderen Agenten) sofort ab; diese endet mit
-  Exit-Code 7. Der Vermittler gibt auch bei jedem Fehler und Abbruch frei
+- `release` gibt alle Tastatur- und Maustasten frei und bricht laufende
+  sowie bereits wartende Aktionen (auch anderer Agenten) sofort ab; diese
+  enden mit Exit-Code 7, ohne danach noch etwas zu drücken oder zu bewegen. Der Vermittler gibt auch bei jedem Fehler und Abbruch frei
   (auch Strg+C oder Client-Timeout während `type`, `repeat` oder
   `--hold`); trotzdem am Ende und nach Fehlermeldungen `release` aufrufen.
 - `info` liefert Firmware-Version, Ziel-USB-Status (`usb_ready`),

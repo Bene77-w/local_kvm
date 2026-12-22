@@ -44,7 +44,8 @@ def _socket_timeout(params: dict[str, Any]) -> float:
         + params.get("hold", 0.0)
         + len(text) * (0.1 + params.get("hold", 0.04) + params.get("delay", 0.0))
     )
-    return 120.0 + expected
+    # Ungültige (negative) Werte meldet der Daemon; hier nur nicht kürzer warten.
+    return 120.0 + max(0.0, expected)
 
 
 def _run_request(args: argparse.Namespace) -> int:
@@ -54,9 +55,11 @@ def _run_request(args: argparse.Namespace) -> int:
         for name, value in vars(args).items()
         if name in ACTION_PARAMS[action] and value is not None
     }
-    if "output" in params:
+    if params.get("output"):
         # Relativ zum Aufrufer, nicht zum Arbeitsverzeichnis des Daemons.
         params["output"] = str(Path(params["output"]).expanduser().resolve())
+    else:
+        params.pop("output", None)  # leer: Standardpfad im Zustandsverzeichnis
     try:
         result = send_request(
             action,

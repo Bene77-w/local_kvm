@@ -193,6 +193,47 @@ class DaemonEmergencyReleaseTests(unittest.TestCase):
                 holder.join(timeout=3.0)
 
 
+class DaemonAbortOrderTests(unittest.TestCase):
+    def test_input_queued_before_release_is_cancelled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mediator, port, _ = make_daemon_mediator(tmp, [fixture_image("desktop_valid.png")])
+            daemon = MediatorDaemon(mediator, tmp)
+            outcome: dict = {}
+
+            def queued_key():
+                try:
+                    daemon.handle_request(
+                        {"action": "key", "params": {"spec": "a", "hold": 0}, "controller": "a"}
+                    )
+                except MediatorError as exc:
+                    outcome["error"] = exc
+
+            # Eine laufende Aktion hält den Lock, ein zweiter key wartet bereits.
+            daemon._execution_lock.acquire()
+            waiter = threading.Thread(target=queued_key)
+            waiter.start()
+            time.sleep(0.1)
+            daemon._abort_running_action()  # wie eine eintreffende Not-Freigabe
+            daemon._execution_lock.release()
+            waiter.join(timeout=3.0)
+            self.assertEqual(outcome["error"].kind, "cancelled")
+            self.assertFalse(any(report[2] for report in port.keyboard_reports))
+
+    def test_cleanup_without_lock_leaves_com_port_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mediator, port, capture = make_daemon_mediator(tmp, [fixture_image("desktop_valid.png")])
+            daemon = MediatorDaemon(mediator, tmp)
+            daemon._execution_lock.acquire()  # Aktion hängt am COM-Port
+            try:
+                with mock.patch("crashcart_mediator.daemon.SHUTDOWN_LOCK_TIMEOUT", 0.05):
+                    daemon._cleanup()
+            finally:
+                daemon._execution_lock.release()
+            self.assertEqual(port.parsed_commands, [])
+            self.assertFalse(port.closed)
+            self.assertTrue(capture.stopped)
+
+
 class DaemonScreenViewTests(unittest.TestCase):
     def test_observer_screenshot_does_not_reset_controller_click_reference(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -560,6 +601,13 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual(patched.call_args.args[0], action)
                 self.assertEqual(patched.call_args.kwargs["params"], params)
+
+    def test_cli_edge_cases_keep_previous_behaviour(self):
+        _, _, patched = self._run(["screenshot", "--output", ""], return_value={})
+        self.assertNotIn("output", patched.call_args.kwargs["params"])
+        # Ungültiger Timeout geht an den Daemon (Exit 2), der Socket wartet trotzdem.
+        _, _, patched = self._run(["screenshot", "--timeout=-121"], return_value={})
+        self.assertGreaterEqual(patched.call_args.kwargs["timeout"], 120.0)
 
     def test_cli_actions_are_forwarded(self):
         cases = [

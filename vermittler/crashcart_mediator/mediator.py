@@ -132,9 +132,6 @@ class Mediator:
 
     @contextmanager
     def _guard(self):
-        # Vorbereitung (z. B. Bildprüfung) kann lange dauern: eine inzwischen
-        # eingetroffene Not-Freigabe verhindert die Eingabe, statt sie nachzureichen.
-        self._check_cancelled()
         try:
             yield
         except BaseException:
@@ -151,21 +148,29 @@ class Mediator:
         except OSError as exc:
             raise MediatorError(f"COM-Port-Fehler: {exc}", "hardware") from exc
 
-    def _kb(self, modifiers: int, keys: list[int] | tuple[int, ...]) -> None:
+    # Eingaben prüfen vor jedem Report auf Abbruch, damit nach einer Not-Freigabe
+    # nichts mehr gedrückt oder bewegt wird; Freigabe-Reports (release=True) gehen immer.
+    def _kb(self, modifiers: int, keys: list[int] | tuple[int, ...], *, release: bool = False) -> None:
+        if not release:
+            self._check_cancelled()
         self._hardware("Tastaturbefehl", self.client.keyboard, modifiers, keys)
 
-    def _abs(self, buttons: int, x: int, y: int, wheel: int = 0) -> None:
+    def _abs(self, buttons: int, x: int, y: int, wheel: int = 0, *, release: bool = False) -> None:
+        if not release:
+            self._check_cancelled()
         self._hardware("Mausbefehl (absolut)", self.client.abs_mouse, buttons, x, y, wheel)
 
-    def _rel(self, buttons: int, dx: int, dy: int, wheel: int = 0) -> None:
+    def _rel(self, buttons: int, dx: int, dy: int, wheel: int = 0, *, release: bool = False) -> None:
+        if not release:
+            self._check_cancelled()
         self._hardware("Mausbefehl (relativ)", self.client.rel_mouse, buttons, dx, dy, wheel)
 
     def release_all(self, raise_on_error: bool = True) -> dict:
         errors: list[str] = []
         actions = (
-            ("Tastatur", lambda: self._kb(0, [])),
-            ("relative Maus", lambda: self._rel(0, 0, 0, 0)),
-            ("absolute Maus", lambda: self._abs(0, self._abs_x, self._abs_y, 0)),
+            ("Tastatur", lambda: self._kb(0, [], release=True)),
+            ("relative Maus", lambda: self._rel(0, 0, 0, 0, release=True)),
+            ("absolute Maus", lambda: self._abs(0, self._abs_x, self._abs_y, 0, release=True)),
         )
         for name, action in actions:
             try:
@@ -297,7 +302,7 @@ class Mediator:
         try:
             self._hold(hold, refresh=lambda: self._kb(modifiers, keys))
         finally:
-            self._kb(0, [])
+            self._kb(0, [], release=True)
 
     def key(self, spec: str, hold: float = 0.08) -> dict:
         try:
@@ -318,7 +323,7 @@ class Mediator:
     def _release_keyboard_confirmed(self) -> bool:
         """Sendet die Tastatur-Freigabe; False, wenn das Ziel-USB sie gerade ablehnt (E6)."""
         try:
-            self._kb(0, [])
+            self._kb(0, [], release=True)
         except MediatorError as exc:
             if not self._is_transient_e6(exc):
                 raise
@@ -431,7 +436,7 @@ class Mediator:
         try:
             self._hold(hold, refresh=lambda: self._abs(button_bit, abs_x, abs_y, 0))
         finally:
-            self._abs(0, abs_x, abs_y, 0)
+            self._abs(0, abs_x, abs_y, 0, release=True)
 
     def click(self, x: float, y: float, button: str = "left", hold: float = 0.05) -> dict:
         hold = _finite_number(hold, "hold")
@@ -495,7 +500,7 @@ class Mediator:
             try:
                 self._hold(hold, refresh=lambda: self._rel(button_bit, 0, 0, 0))
             finally:
-                self._rel(0, 0, 0, 0)
+                self._rel(0, 0, 0, 0, release=True)
         return {"dx": dx, "dy": dy, "button": button.lower(), "steps": len(steps)}
 
     def drag(
@@ -522,7 +527,7 @@ class Mediator:
                     self._abs(button_bit, current_x, current_y, 0)
                     self._hold(duration / steps)
             finally:
-                self._abs(0, current_x, current_y, 0)
+                self._abs(0, current_x, current_y, 0, release=True)
                 self._abs_x, self._abs_y = current_x, current_y
         return {
             "from": [x1, y1],
