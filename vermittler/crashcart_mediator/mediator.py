@@ -132,6 +132,9 @@ class Mediator:
 
     @contextmanager
     def _guard(self):
+        # Vorbereitung (z. B. Bildprüfung) kann lange dauern: eine inzwischen
+        # eingetroffene Not-Freigabe verhindert die Eingabe, statt sie nachzureichen.
+        self._check_cancelled()
         try:
             yield
         except BaseException:

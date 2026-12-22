@@ -229,6 +229,22 @@ class MediatorInputTests(unittest.TestCase):
 
     # ---------------------------------------------------- Koordinaten gegen den Screenshot
 
+    def test_release_during_screen_check_prevents_click(self):
+        # Not-Freigabe trifft ein, während die Klickprüfung ein frisches Bild holt.
+        cancelled = []
+        original_fetch = self.capture.fetch
+
+        def fetch_then_cancel(timeout=3.0):
+            cancelled.append(True)
+            return original_fetch(timeout)
+
+        self.capture.fetch = fetch_then_cancel
+        self.mediator.is_cancelled = lambda: bool(cancelled)
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.click(10, 10)
+        self.assertEqual(ctx.exception.kind, "cancelled")
+        self.assertEqual(self.port.abs_reports, [])
+
     def test_click_is_refused_when_screen_changed_since_screenshot(self):
         # LightDM-Fall: Menü klappt auf (ca. 140×70 px bei 1920×1080), Klick ohne neuen Screenshot
         self.capture.set(with_rectangle(fixture_image("desktop_valid.png"), (1780, 24, 1919, 94)))
