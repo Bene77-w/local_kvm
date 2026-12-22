@@ -3,23 +3,29 @@
 from __future__ import annotations
 
 import fcntl
+import inspect
 import json
 import os
 import select
 import signal
 import socket
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from .capture import UstreamerCapture
 from .errors import MediatorError
-from .mediator import Mediator, never_cancelled
+from .mediator import Mediator, ScreenView, never_cancelled
 from .preview import PreviewProcess
 from .serial_port import open_serial_client
 
 READ_ONLY_ACTIONS = {"screenshot", "wait_change", "wait_stable", "info"}
+# So lange wartet das Beenden darauf, dass eine abgebrochene Aktion den Port freigibt.
+SHUTDOWN_LOCK_TIMEOUT = 5.0
+ACCEPT_POLL_INTERVAL = 0.2
 ACTION_METHODS = {
     "type": "type_text",
     "release": "release_all",
@@ -49,11 +55,20 @@ ACTION_PARAMS = {
 
 
 class MediatorDaemon:
+    """Nimmt Anfragen parallel an und führt sie nacheinander aus.
+
+    Jede Verbindung läuft in einem eigenen Thread, damit eine Not-Freigabe
+    (`release`) eine laufende Aktion abbrechen kann, statt hinter ihr zu warten.
+    Mediator und Lease werden nur unter `_execution_lock` benutzt.
+    """
+
     def __init__(
         self,
         mediator: Mediator,
         state_dir: str | Path,
         lease_timeout: float = 300.0,
+        preview: PreviewProcess | None = None,
+        lock_fd: int | None = None,
     ):
         self.mediator = mediator
         self.state_dir = Path(state_dir)
@@ -62,9 +77,19 @@ class MediatorDaemon:
         self.lease_timeout = lease_timeout
         self.active_controller: str | None = None
         self.last_activity = 0.0
-        self.preview: PreviewProcess | None = None
-        self._stop_requested = False
-        self._lock_fd: int | None = None
+        self.preview = preview
+        self._lock_fd = lock_fd
+        self._execution_lock = threading.Lock()
+        # Jede Not-Freigabe erhöht den Zähler; eine Aktion bricht ab, sobald er sich ändert.
+        self._abort_generation = 0
+        self._abort_lock = threading.Lock()
+        self._views: dict[str | None, ScreenView] = {}
+        self._stopping = False
+        self._stop_requested = threading.Event()
+
+    def _abort_running_action(self) -> None:
+        with self._abort_lock:
+            self._abort_generation += 1
 
     def _validate_action_params(self, action: str, params: dict) -> None:
         if action not in ACTION_PARAMS:
@@ -88,11 +113,14 @@ class MediatorDaemon:
         if method is None:
             raise MediatorError(f"Aktion nicht verfügbar: {action}", "invalid")
         try:
-            return method(**params)
+            inspect.signature(method).bind(**params)
         except TypeError as exc:
             raise MediatorError(f"ungültige Parameter für {action}: {exc}", "invalid") from exc
+        return method(**params)
 
-    def handle_request(self, request: dict) -> dict:
+    def handle_request(
+        self, request: dict, client_gone: Callable[[], bool] = never_cancelled
+    ) -> dict:
         action = request.get("action")
         params = request.get("params") or {}
         controller = request.get("controller")
@@ -102,12 +130,30 @@ class MediatorDaemon:
             or not isinstance(controller, (str, type(None)))
         ):
             raise MediatorError("ungültiges Anfrageformat", "invalid")
-        if action == "stop":
-            self.mediator.release_all(raise_on_error=False)
-            self._stop_requested = True
-            return {"stopped": True}
         if action == "release":
-            # Not-Freigabe: immer erlaubt, ohne Kennung und ohne die Lease zu übernehmen.
+            # Not-Freigabe: laufende Aktion sofort abbrechen statt hinter ihr zu warten.
+            self._abort_running_action()
+        # Generation bei Annahme festhalten: auch Anfragen, die schon auf den Lock
+        # warten, gelten durch eine spätere Not-Freigabe als abgebrochen.
+        with self._abort_lock:
+            generation = self._abort_generation
+        with self._execution_lock:
+            if self._stopping:
+                raise MediatorError("Vermittler-Daemon wird beendet", "cancelled")
+
+            def cancelled() -> bool:
+                return self._abort_generation != generation or client_gone()
+
+            self.mediator.view = self._views.setdefault(controller, ScreenView())
+            self.mediator.is_cancelled = cancelled
+            try:
+                return self._handle_locked(action, params, controller)
+            finally:
+                self.mediator.is_cancelled = never_cancelled
+
+    def _handle_locked(self, action: str, params: dict, controller: str | None) -> dict:
+        if action == "release":
+            # Ohne Kennung erlaubt und ohne die Lease zu übernehmen.
             self._validate_action_params(action, params)
             return self._dispatch(action, params)
         if action == "release_controller":
@@ -129,6 +175,11 @@ class MediatorDaemon:
                 raise MediatorError(
                     f"anderer steuernder Agent aktiv: {self.active_controller}", "busy"
                 )
+        if action == "stop":
+            # Beenden schaltet den Capture-Stream ab: nur der steuernde Agent darf es.
+            self.mediator.release_all(raise_on_error=False)
+            self._stopping = True
+            return {"stopped": True}
         result = self._dispatch(action, params)
         now = time.monotonic()
         if mutating:
@@ -139,47 +190,74 @@ class MediatorDaemon:
         return result
 
     def _acquire_lock(self) -> None:
-        if self._lock_fd is not None:
-            return
-        self.state_dir.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            os.close(fd)
-            raise MediatorError("Vermittler-Daemon läuft bereits", "busy") from exc
-        self._lock_fd = fd
+        if self._lock_fd is None:
+            self._lock_fd = acquire_daemon_lock(self.lock_path)
 
     def _release_lock(self) -> None:
         if self._lock_fd is not None:
-            try:
-                fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
-            finally:
-                os.close(self._lock_fd)
-                self._lock_fd = None
+            release_daemon_lock(self._lock_fd)
+            self._lock_fd = None
 
     def _cleanup(self) -> None:
-        # Kinder vor dem Lock beenden: ein Nachfolger soll weder Port noch Vorschau belegt finden.
-        if self.preview is not None:
-            self.preview.stop()
-        mediator = self.mediator
-        if mediator is not None:
-            try:
-                mediator.release_all(raise_on_error=False)
-            finally:
+        # Laufende Aktion abbrechen und abwarten, damit Freigabe und Schließen
+        # nicht mitten in deren Befehle am COM-Port geraten.
+        self._abort_running_action()
+        locked = self._execution_lock.acquire(timeout=SHUTDOWN_LOCK_TIMEOUT)
+        self._stopping = True
+        try:
+            # Kinder vor dem Lock beenden: ein Nachfolger soll weder Port noch Vorschau belegt finden.
+            if self.preview is not None:
+                self.preview.stop()
+            if locked:
+                self.mediator.release_all(raise_on_error=False)
                 try:
-                    mediator.capture.stop()
-                finally:
-                    try:
-                        mediator.client.close()
-                    except Exception:  # noqa: BLE001 - Aufräumen darf nicht scheitern
-                        pass
+                    self.mediator.client.close()
+                except Exception:  # noqa: BLE001 - Aufräumen darf nicht scheitern
+                    pass
+            # Ohne Lock hängt eine Aktion noch am COM-Port: nicht dazwischenfunken.
+            # Gedrückte Tasten gibt der Firmware-Watchdog nach 2 s frei, den Port
+            # schließt das Prozessende.
+            self.mediator.capture.stop()
+        finally:
+            if locked:
+                self._execution_lock.release()
         if self.socket_path.exists():
             try:
                 self.socket_path.unlink()
             except OSError:
                 pass
         self._release_lock()
+
+    def _serve_connection(self, connection: socket.socket) -> None:
+        with connection:
+            stop_after_reply = False
+            try:
+                connection.settimeout(30.0)
+                request = _read_request(connection)
+                if request is None:
+                    return
+                try:
+                    result = self.handle_request(
+                        request, client_gone=lambda: _client_disconnected(connection)
+                    )
+                    response = {"ok": True, "result": result}
+                    stop_after_reply = request.get("action") == "stop"
+                except MediatorError as exc:
+                    response = {"ok": False, "error": str(exc), "kind": exc.kind}
+                except Exception as exc:  # noqa: BLE001 - interne Fehler sauber melden
+                    response = {"ok": False, "error": f"interner Fehler: {exc}", "kind": "internal"}
+            except MediatorError as exc:
+                response = {"ok": False, "error": str(exc), "kind": exc.kind}
+            except OSError:
+                return
+            try:
+                connection.sendall((json.dumps(response, ensure_ascii=False) + "\n").encode("utf-8"))
+            except OSError:
+                pass
+            finally:
+                # Erst nach der Antwort beenden, sonst verliert der Aufrufer die Bestätigung.
+                if stop_after_reply:
+                    self._stop_requested.set()
 
     def serve_forever(self) -> None:
         self._acquire_lock()
@@ -190,51 +268,58 @@ class MediatorDaemon:
             server.bind(str(self.socket_path))
             os.chmod(self.socket_path, 0o600)
             server.listen(8)
-            while not self._stop_requested:
-                connection, _ = server.accept()
-                with connection:
-                    try:
-                        connection.settimeout(30.0)
-                        data = bytearray()
-                        while b"\n" not in data:
-                            chunk = connection.recv(4096)
-                            if not chunk:
-                                break
-                            data.extend(chunk)
-                            if len(data) > 1024 * 1024:
-                                raise MediatorError("Anfrage zu groß", "invalid")
-                        if not data:
-                            continue
-                        try:
-                            request = json.loads(data.split(b"\n", 1)[0].decode("utf-8"))
-                            if not isinstance(request, dict):
-                                raise ValueError("kein Objekt")
-                        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
-                            raise MediatorError(f"ungültiges JSON: {exc}", "invalid") from exc
-                        self.mediator.is_cancelled = lambda: _client_disconnected(connection)
-                        try:
-                            result = self.handle_request(request)
-                            response = {"ok": True, "result": result}
-                        except MediatorError as exc:
-                            response = {"ok": False, "error": str(exc), "kind": exc.kind}
-                        except Exception as exc:  # noqa: BLE001 - interne Fehler sauber melden
-                            response = {"ok": False, "error": f"interner Fehler: {exc}", "kind": "internal"}
-                        finally:
-                            self.mediator.is_cancelled = never_cancelled
-                        connection.sendall(
-                            (json.dumps(response, ensure_ascii=False) + "\n").encode("utf-8")
-                        )
-                    except (OSError, MediatorError) as exc:
-                        try:
-                            response = {"ok": False, "error": str(exc), "kind": getattr(exc, "kind", "invalid")}
-                            connection.sendall(
-                                (json.dumps(response, ensure_ascii=False) + "\n").encode("utf-8")
-                            )
-                        except OSError:
-                            pass
+            server.settimeout(ACCEPT_POLL_INTERVAL)
+            while not self._stop_requested.is_set():
+                try:
+                    connection, _ = server.accept()
+                except TimeoutError:
+                    continue
+                threading.Thread(
+                    target=self._serve_connection, args=(connection,), daemon=True
+                ).start()
         finally:
             server.close()
             self._cleanup()
+
+
+def acquire_daemon_lock(lock_path: Path) -> int:
+    """Sperrt das Zustandsverzeichnis für genau einen Daemon; liefert den Deskriptor."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(fd)
+        raise MediatorError("Vermittler-Daemon läuft bereits", "busy") from exc
+    return fd
+
+
+def release_daemon_lock(fd: int) -> None:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _read_request(connection: socket.socket) -> dict | None:
+    """Liest eine JSON-Zeile; None, wenn der Client ohne Anfrage schließt."""
+    data = bytearray()
+    while b"\n" not in data:
+        chunk = connection.recv(4096)
+        if not chunk:
+            break
+        data.extend(chunk)
+        if len(data) > 1024 * 1024:
+            raise MediatorError("Anfrage zu groß", "invalid")
+    if not data:
+        return None
+    try:
+        request = json.loads(data.split(b"\n", 1)[0].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise MediatorError(f"ungültiges JSON: {exc}", "invalid") from exc
+    if not isinstance(request, dict):
+        raise MediatorError("ungültiges JSON: kein Objekt", "invalid")
+    return request
 
 
 def _client_disconnected(connection: socket.socket) -> bool:
@@ -256,7 +341,7 @@ def _stop_signals_raise_keyboard_interrupt() -> Iterator[None]:
     def stop_on_signal(_signum, _frame):
         raise KeyboardInterrupt
 
-    old_handlers: dict[int, object] = {}
+    old_handlers: dict[signal.Signals, Any] = {}
     for signal_number in (signal.SIGTERM, signal.SIGINT):
         try:
             old_handlers[signal_number] = signal.getsignal(signal_number)
@@ -272,11 +357,11 @@ def _stop_signals_raise_keyboard_interrupt() -> Iterator[None]:
 
 
 def run_production_daemon(state_dir: str | Path) -> None:
-    daemon = MediatorDaemon(None, state_dir)
+    state_dir = Path(state_dir)
     # Signale vor dem Anlegen von Ressourcen umlenken, damit auch ein SIGTERM
     # während des Capture-Starts aufräumt.
     with _stop_signals_raise_keyboard_interrupt():
-        daemon._acquire_lock()
+        lock_fd = acquire_daemon_lock(state_dir / "daemon.lock")
         capture: UstreamerCapture | None = None
         client = None
         preview: PreviewProcess | None = None
@@ -296,8 +381,9 @@ def run_production_daemon(state_dir: str | Path) -> None:
                     pass
             if capture is not None:
                 capture.stop()
-            daemon._release_lock()
+            release_daemon_lock(lock_fd)
             raise
-        daemon.mediator = Mediator(client, capture, state_dir)
-        daemon.preview = preview
+        daemon = MediatorDaemon(
+            Mediator(client, capture, state_dir), state_dir, preview=preview, lock_fd=lock_fd
+        )
         daemon.serve_forever()

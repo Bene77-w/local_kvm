@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
 from PIL import Image
 
@@ -19,12 +20,18 @@ from .geometry import (
     scale_dimensions,
     screenshot_to_abs,
 )
-from .image_ops import difference_ratio, image_signature, is_placeholder, scale_for_agent
+from .image_ops import (
+    difference_ratio,
+    image_signature,
+    is_placeholder,
+    save_screenshot,
+)
 from .keyboard import get_layout, parse_key_spec, text_chords
 from .protocol import Ch9329Error, Ch9329StatusError
 from .serial_port import Ch9329Client
 
 BUTTON_BITS = {"left": 0x01, "right": 0x02, "middle": 0x04}
+T = TypeVar("T")
 MAX_SCROLL_AMOUNT = 1000
 MAX_RELATIVE_DISTANCE = 20000
 
@@ -68,6 +75,12 @@ def _integer(value: object, name: str, *, minimum: int | None = None,
     return value
 
 
+def _text(value: object, name: str) -> str:
+    if not isinstance(value, str):
+        raise MediatorError(f"{name} muss ein Text sein", "invalid")
+    return value
+
+
 def never_cancelled() -> bool:
     return False
 
@@ -79,6 +92,18 @@ class DeliveredScreenshot:
     signature: Image.Image
     width: int
     height: int
+
+
+@dataclass
+class ScreenView:
+    """Bezugsbilder eines Agenten: Klick-Geometrie und Vergleichsbasis für `wait change`.
+
+    Der Daemon hält eine Sicht je Agentenkennung, damit der Screenshot eines
+    zuschauenden Agenten nicht die Klickprüfung des steuernden verschiebt.
+    """
+
+    screenshot: DeliveredScreenshot | None = None
+    wait_baseline: Image.Image | None = None
 
 
 class Mediator:
@@ -95,9 +120,9 @@ class Mediator:
         self.screenshots_dir = self.state_dir / "screenshots"
         self.max_screenshot_width = max_screenshot_width
         self._layout = "us"
-        self._screenshot: DeliveredScreenshot | None = None
-        self._wait_baseline: Image.Image | None = None
-        # Vom Daemon je Anfrage gesetzt: True, sobald der Client die Verbindung schließt.
+        # Vom Daemon je Anfrage gesetzt: Sicht des anfragenden Agenten und Abbruchprüfung
+        # (Client hat die Verbindung geschlossen oder eine Not-Freigabe kam).
+        self.view = ScreenView()
         self.is_cancelled: Callable[[], bool] = never_cancelled
         self._abs_x = 2048
         self._abs_y = 2048
@@ -113,36 +138,39 @@ class Mediator:
             self._safe_release_all()
             raise
 
-    def _kb(self, modifiers: int, keys: list[int] | tuple[int, ...]) -> None:
+    @staticmethod
+    def _hardware(description: str, command: Callable[..., T], *args: object) -> T:
+        """Führt einen CH9329-Befehl aus und meldet Geräte-/Portfehler als `hardware`."""
         try:
-            self.client.keyboard(modifiers, keys)
+            return command(*args)
         except Ch9329Error as exc:
-            raise MediatorError(f"Tastaturbefehl fehlgeschlagen: {exc}", "hardware") from exc
+            raise MediatorError(f"{description} fehlgeschlagen: {exc}", "hardware") from exc
         except OSError as exc:
             raise MediatorError(f"COM-Port-Fehler: {exc}", "hardware") from exc
 
-    def _abs(self, buttons: int, x: int, y: int, wheel: int = 0) -> None:
-        try:
-            self.client.abs_mouse(buttons, x, y, wheel)
-        except Ch9329Error as exc:
-            raise MediatorError(f"Mausbefehl (absolut) fehlgeschlagen: {exc}", "hardware") from exc
-        except OSError as exc:
-            raise MediatorError(f"COM-Port-Fehler: {exc}", "hardware") from exc
+    # Eingaben prüfen vor jedem Report auf Abbruch, damit nach einer Not-Freigabe
+    # nichts mehr gedrückt oder bewegt wird; Freigabe-Reports (release=True) gehen immer.
+    def _kb(self, modifiers: int, keys: list[int] | tuple[int, ...], *, release: bool = False) -> None:
+        if not release:
+            self._check_cancelled()
+        self._hardware("Tastaturbefehl", self.client.keyboard, modifiers, keys)
 
-    def _rel(self, buttons: int, dx: int, dy: int, wheel: int = 0) -> None:
-        try:
-            self.client.rel_mouse(buttons, dx, dy, wheel)
-        except Ch9329Error as exc:
-            raise MediatorError(f"Mausbefehl (relativ) fehlgeschlagen: {exc}", "hardware") from exc
-        except OSError as exc:
-            raise MediatorError(f"COM-Port-Fehler: {exc}", "hardware") from exc
+    def _abs(self, buttons: int, x: int, y: int, wheel: int = 0, *, release: bool = False) -> None:
+        if not release:
+            self._check_cancelled()
+        self._hardware("Mausbefehl (absolut)", self.client.abs_mouse, buttons, x, y, wheel)
+
+    def _rel(self, buttons: int, dx: int, dy: int, wheel: int = 0, *, release: bool = False) -> None:
+        if not release:
+            self._check_cancelled()
+        self._hardware("Mausbefehl (relativ)", self.client.rel_mouse, buttons, dx, dy, wheel)
 
     def release_all(self, raise_on_error: bool = True) -> dict:
         errors: list[str] = []
         actions = (
-            ("Tastatur", lambda: self._kb(0, [])),
-            ("relative Maus", lambda: self._rel(0, 0, 0, 0)),
-            ("absolute Maus", lambda: self._abs(0, self._abs_x, self._abs_y, 0)),
+            ("Tastatur", lambda: self._kb(0, [], release=True)),
+            ("relative Maus", lambda: self._rel(0, 0, 0, 0, release=True)),
+            ("absolute Maus", lambda: self._abs(0, self._abs_x, self._abs_y, 0, release=True)),
         )
         for name, action in actions:
             try:
@@ -161,7 +189,9 @@ class Mediator:
 
     def _check_cancelled(self) -> None:
         if self.is_cancelled():
-            raise MediatorError("Aktion abgebrochen: Client hat die Verbindung getrennt", "cancelled")
+            raise MediatorError(
+                "Aktion abgebrochen: Client hat die Verbindung getrennt oder Not-Freigabe", "cancelled"
+            )
 
     def _hold(self, seconds: float, refresh: Callable[[], None] | None = None) -> None:
         """Wartet abbrechbar; frischt einen gedrückten Zustand vor dem Firmware-Watchdog auf."""
@@ -209,7 +239,11 @@ class Mediator:
 
     def _screen_coordinates(self, *points: tuple[float, float]) -> list[tuple[int, int]]:
         """Rechnet Screenshot-Koordinaten um, wenn der Bildschirm noch dem Screenshot entspricht."""
-        delivered = self._screenshot
+        points = tuple(
+            (_finite_number(x, "x", minimum=None), _finite_number(y, "y", minimum=None))
+            for x, y in points
+        )
+        delivered = self.view.screenshot
         if delivered is None:
             raise MediatorError(
                 "Koordinaten beziehen sich auf einen Screenshot: erst `screenshot` holen", "stale"
@@ -237,24 +271,25 @@ class Mediator:
     def screenshot(self, timeout: float = 10.0, output: str | None = None) -> dict:
         timeout = _finite_number(timeout, "timeout", allow_minimum=False)
         frame = self._wait_valid_frame(timeout=timeout)
-        scaled = scale_for_agent(frame, self.max_screenshot_width)
+        if output is not None:
+            output = _text(output, "output")
         if output:
             path = Path(output)
         else:
             self._screenshot_counter += 1
             path = self.screenshots_dir / f"screenshot-{int(time.time() * 1000)}-{self._screenshot_counter}.png"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        scaled.save(path, format="PNG")
-        self._screenshot = DeliveredScreenshot(
-            image_signature(frame, STALE_SIGNATURE_SIZE), scaled.width, scaled.height
+        width, height = save_screenshot(frame, path, self.max_screenshot_width)
+        self.view.screenshot = DeliveredScreenshot(
+            image_signature(frame, STALE_SIGNATURE_SIZE), width, height
         )
-        self._wait_baseline = image_signature(frame)
-        return {"path": str(path.resolve()), "width": scaled.width, "height": scaled.height}
+        self.view.wait_baseline = image_signature(frame)
+        return {"path": str(path.resolve()), "width": width, "height": height}
 
     # ------------------------------------------------------------------ Tastatur
 
     def layout(self, layout: str | None = None) -> dict:
         if layout is not None:
+            layout = _text(layout, "layout")
             try:
                 get_layout(layout)
             except ValueError as exc:
@@ -267,11 +302,11 @@ class Mediator:
         try:
             self._hold(hold, refresh=lambda: self._kb(modifiers, keys))
         finally:
-            self._kb(0, [])
+            self._kb(0, [], release=True)
 
     def key(self, spec: str, hold: float = 0.08) -> dict:
         try:
-            modifiers, keys = parse_key_spec(spec)
+            modifiers, keys = parse_key_spec(_text(spec, "spec"), self._layout)
         except ValueError as exc:
             raise MediatorError(str(exc), "invalid") from exc
         hold = _finite_number(hold, "hold")
@@ -288,7 +323,7 @@ class Mediator:
     def _release_keyboard_confirmed(self) -> bool:
         """Sendet die Tastatur-Freigabe; False, wenn das Ziel-USB sie gerade ablehnt (E6)."""
         try:
-            self._kb(0, [])
+            self._kb(0, [], release=True)
         except MediatorError as exc:
             if not self._is_transient_e6(exc):
                 raise
@@ -304,7 +339,7 @@ class Mediator:
     ) -> dict:
         """Drückt eine Taste wiederholt; gezählt wird nur ein Druck mit bestätigter Freigabe."""
         try:
-            modifiers, keys = parse_key_spec(spec)
+            modifiers, keys = parse_key_spec(_text(spec, "spec"), self._layout)
         except ValueError as exc:
             raise MediatorError(str(exc), "invalid") from exc
         duration = _finite_number(duration, "duration", allow_minimum=False)
@@ -357,7 +392,8 @@ class Mediator:
         hold: float = 0.04,
         delay: float = 0.0,
     ) -> dict:
-        target_layout = self._layout if layout is None else layout.lower()
+        text = _text(text, "text")
+        target_layout = self._layout if layout is None else _text(layout, "layout").lower()
         hold = _finite_number(hold, "hold")
         delay = _finite_number(delay, "delay")
         try:
@@ -380,15 +416,13 @@ class Mediator:
 
     def _button_bit(self, button: str) -> int:
         try:
-            return BUTTON_BITS[button.lower()]
+            return BUTTON_BITS[_text(button, "button").lower()]
         except KeyError:
             raise MediatorError(
                 f"unbekannte Maustaste: {button!r} (erlaubt: left, right, middle)", "invalid"
             ) from None
 
     def move(self, x: float, y: float) -> dict:
-        x = _finite_number(x, "x", minimum=None)
-        y = _finite_number(y, "y", minimum=None)
         [(abs_x, abs_y)] = self._screen_coordinates((x, y))
         with self._guard():
             self._abs(0, abs_x, abs_y, 0)
@@ -402,12 +436,10 @@ class Mediator:
         try:
             self._hold(hold, refresh=lambda: self._abs(button_bit, abs_x, abs_y, 0))
         finally:
-            self._abs(0, abs_x, abs_y, 0)
+            self._abs(0, abs_x, abs_y, 0, release=True)
 
     def click(self, x: float, y: float, button: str = "left", hold: float = 0.05) -> dict:
         hold = _finite_number(hold, "hold")
-        x = _finite_number(x, "x", minimum=None)
-        y = _finite_number(y, "y", minimum=None)
         button_bit = self._button_bit(button)
         [(abs_x, abs_y)] = self._screen_coordinates((x, y))
         with self._guard():
@@ -424,8 +456,6 @@ class Mediator:
     ) -> dict:
         interval = _finite_number(interval, "interval")
         hold = _finite_number(hold, "hold")
-        x = _finite_number(x, "x", minimum=None)
-        y = _finite_number(y, "y", minimum=None)
         button_bit = self._button_bit(button)
         # Einmal prüfen: der erste Klick darf das Bild verändern (z. B. Markierung).
         [(abs_x, abs_y)] = self._screen_coordinates((x, y))
@@ -440,8 +470,6 @@ class Mediator:
 
     def scroll(self, amount: int) -> dict:
         amount = _integer(amount, "amount", minimum=-MAX_SCROLL_AMOUNT, maximum=MAX_SCROLL_AMOUNT)
-        if amount == 0:
-            return {"amount": 0, "abs": [self._abs_x, self._abs_y]}
         remaining = amount
         with self._guard():
             while remaining != 0:
@@ -472,7 +500,7 @@ class Mediator:
             try:
                 self._hold(hold, refresh=lambda: self._rel(button_bit, 0, 0, 0))
             finally:
-                self._rel(0, 0, 0, 0)
+                self._rel(0, 0, 0, 0, release=True)
         return {"dx": dx, "dy": dy, "button": button.lower(), "steps": len(steps)}
 
     def drag(
@@ -499,7 +527,7 @@ class Mediator:
                     self._abs(button_bit, current_x, current_y, 0)
                     self._hold(duration / steps)
             finally:
-                self._abs(0, current_x, current_y, 0)
+                self._abs(0, current_x, current_y, 0, release=True)
                 self._abs_x, self._abs_y = current_x, current_y
         return {
             "from": [x1, y1],
@@ -522,7 +550,7 @@ class Mediator:
         threshold = _finite_number(threshold, "threshold")
         if not 0.0 <= threshold <= 1.0:
             raise MediatorError("threshold muss zwischen 0 und 1 liegen", "invalid")
-        baseline = self._wait_baseline
+        baseline = self.view.wait_baseline
         if baseline is None:
             baseline = image_signature(self._wait_valid_frame(timeout=min(timeout, 5.0)))
         start = time.monotonic()
@@ -534,7 +562,7 @@ class Mediator:
                 continue
             ratio = difference_ratio(baseline, frame)
             if ratio > threshold:
-                self._wait_baseline = image_signature(frame)
+                self.view.wait_baseline = image_signature(frame)
                 width, height = scale_dimensions(frame.width, frame.height, self.max_screenshot_width)
                 return {
                     "changed": True,
@@ -577,7 +605,7 @@ class Mediator:
                 stable_comparisons = 0
             previous = signature
             if stable_comparisons >= stable_frames - 1:
-                self._wait_baseline = signature
+                self.view.wait_baseline = signature
                 width, height = scale_dimensions(frame.width, frame.height, self.max_screenshot_width)
                 return {
                     "stable": True,
@@ -589,18 +617,14 @@ class Mediator:
         raise MediatorError("Timeout: Bild wurde nicht stabil", "timeout")
 
     def info(self) -> dict:
-        try:
-            info = self.client.get_info()
-        except Ch9329Error as exc:
-            raise MediatorError(f"GET_INFO fehlgeschlagen: {exc}", "hardware") from exc
-        except OSError as exc:
-            raise MediatorError(f"COM-Port-Fehler: {exc}", "hardware") from exc
-        result = info.as_dict()
+        result = self._hardware("GET_INFO", self.client.get_info).as_dict()
         result.update(
             {
                 "layout": self._layout,
                 "last_screenshot_size": (
-                    [self._screenshot.width, self._screenshot.height] if self._screenshot else None
+                    [self.view.screenshot.width, self.view.screenshot.height]
+                    if self.view.screenshot
+                    else None
                 ),
                 "abs_position": [self._abs_x, self._abs_y],
             }

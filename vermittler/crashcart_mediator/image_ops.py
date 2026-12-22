@@ -2,128 +2,92 @@
 
 from __future__ import annotations
 
+import statistics
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 from .geometry import MAX_SCREENSHOT_WIDTH, scale_dimensions
 
-_PLACEHOLDER_SIZE = (64, 36)
-_DIFF_SIZE = (64, 36)
+_THUMB_SIZE = (64, 36)
 _NO_SIGNAL_ASSET = Path(__file__).with_name("assets") / "no_signal.png"
+# Der schwarze MS2109-Platzhalter ist gleichförmig dunkel (gemessen: Wert 7).
+# Schon ein Cursor oder eine kurze Textzeile hebt sich davon ab; deshalb wird
+# auf dem vollen Bild gezählt, ein verkleinertes Vorschaubild mittelt sie weg.
+_DARK_LEVEL = 40
+_MIN_CONTENT_PIXELS = 8
+# Ein Bildfeld gilt als verändert, wenn ein Farbkanal um mehr als diesen Wert abweicht.
+_CHANGE_LEVEL = 24
 
 
 @lru_cache(maxsize=1)
-def _no_signal_signature() -> tuple[float, ...] | None:
+def _no_signal_template() -> Image.Image | None:
     try:
         with Image.open(_NO_SIGNAL_ASSET) as template:
-            grayscale = template.convert("L")
-            if grayscale.size != _PLACEHOLDER_SIZE:
-                grayscale = grayscale.resize(_PLACEHOLDER_SIZE)
-            return tuple(float(value) for value in grayscale.getdata())
+            return template.convert("L").resize(_THUMB_SIZE)
     except OSError:
         return None
 
 
-def image_signature(image: Image.Image, size: tuple[int, int] = _DIFF_SIZE) -> Image.Image:
+def _brightest_channel(rgb: Image.Image) -> Image.Image:
+    red, green, blue = rgb.split()
+    return ImageChops.lighter(ImageChops.lighter(red, green), blue)
+
+
+def _pixels_above(gray: Image.Image, level: int) -> int:
+    return sum(gray.histogram()[level + 1:])
+
+
+def image_signature(image: Image.Image, size: tuple[int, int] = _THUMB_SIZE) -> Image.Image:
     return image.convert("RGB").resize(size)
 
 
-def _is_no_signal_match(luminance: list[float]) -> bool:
-    template = _no_signal_signature()
-    if template is None or len(template) != len(luminance):
+def _is_green(thumb: Image.Image) -> bool:
+    pixels = list(thumb.getdata())
+    green = sum(1 for r, g, b in pixels if g >= 80 and g >= r + 30 and g >= b + 30)
+    return green >= 0.95 * len(pixels) and ImageStat.Stat(thumb.convert("L")).stddev[0] <= 45
+
+
+def _is_no_signal(thumb: Image.Image) -> bool:
+    """Vergleicht mit dem gespeicherten „NO SIGNAL“-Bild (Helligkeit und Form)."""
+    template = _no_signal_template()
+    if template is None:
         return False
-    count = len(luminance)
-    mean_image = sum(luminance) / count
-    mean_template = sum(template) / count
-    numerator = 0.0
-    variance_image = 0.0
-    variance_template = 0.0
-    absolute_difference = 0.0
-    for value, reference in zip(luminance, template):
-        diff_image = value - mean_image
-        diff_template = reference - mean_template
-        numerator += diff_image * diff_template
-        variance_image += diff_image * diff_image
-        variance_template += diff_template * diff_template
-        absolute_difference += abs(value - reference)
-    denominator = (variance_image * variance_template) ** 0.5
-    if denominator <= 0:
+    luma = thumb.convert("L")
+    if ImageStat.Stat(ImageChops.difference(luma, template)).mean[0] / 255 > 0.02:
         return False
-    correlation = numerator / denominator
-    mad = absolute_difference / count / 255.0
-    return mad <= 0.02 and correlation >= 0.8
+    try:
+        return statistics.correlation(list(luma.getdata()), list(template.getdata())) >= 0.8
+    except statistics.StatisticsError:  # gleichförmiges Bild: keine Form vergleichbar
+        return False
 
 
 def is_placeholder(image: Image.Image) -> bool:
     """Erkennt schwarze, grüne oder „NO SIGNAL“-Platzhalter-Frames des MS2109."""
-    thumb = image.convert("RGB").resize(_PLACEHOLDER_SIZE)
-    pixels = list(thumb.getdata())
-    count = len(pixels)
-    if count == 0:
-        return True
-    dark = 0
-    green = 0
-    luminance: list[float] = []
-    luminance_sum = 0.0
-    luminance_sq_sum = 0.0
-    for red, green_channel, blue in pixels:
-        if max(red, green_channel, blue) <= 32:
-            dark += 1
-        if (
-            green_channel >= 80
-            and green_channel >= red + 30
-            and green_channel >= blue + 30
-        ):
-            green += 1
-        value = 0.299 * red + 0.587 * green_channel + 0.114 * blue
-        luminance.append(value)
-        luminance_sum += value
-        luminance_sq_sum += value * value
-    mean = luminance_sum / count
-    variance = max(0.0, luminance_sq_sum / count - mean * mean)
-    stddev = variance ** 0.5
-
-    dark_fraction = dark / count
-    if dark_fraction >= 0.999 and mean <= 24 and stddev <= 2.0:
-        return True
-    if green / count >= 0.95 and stddev <= 45:
-        return True
-    if _is_no_signal_match(luminance):
-        return True
-    return False
-
-
-def scale_for_agent(image: Image.Image, max_width: int = MAX_SCREENSHOT_WIDTH) -> Image.Image:
     rgb = image.convert("RGB")
-    width, height = scale_dimensions(rgb.width, rgb.height, max_width)
-    if (width, height) == rgb.size:
-        return rgb.copy()
-    return rgb.resize((width, height), Image.Resampling.LANCZOS)
+    if _pixels_above(_brightest_channel(rgb), _DARK_LEVEL) < _MIN_CONTENT_PIXELS:
+        return True
+    thumb = rgb.resize(_THUMB_SIZE)
+    return _is_green(thumb) or _is_no_signal(thumb)
 
 
-def save_screenshot(image: Image.Image, path: str | Path, max_width: int = MAX_SCREENSHOT_WIDTH) -> tuple[int, int]:
-    scaled = scale_for_agent(image, max_width)
+def save_screenshot(
+    image: Image.Image, path: str | Path, max_width: int = MAX_SCREENSHOT_WIDTH
+) -> tuple[int, int]:
+    """Speichert das Bild auf höchstens max_width skaliert als PNG; liefert die Maße."""
+    rgb = image.convert("RGB")
+    size = scale_dimensions(rgb.width, rgb.height, max_width)
+    scaled = rgb if size == rgb.size else rgb.resize(size, Image.Resampling.LANCZOS)
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     scaled.save(destination, format="PNG")
-    return scaled.width, scaled.height
+    return size
 
 
 def difference_ratio(
-    first: Image.Image, second: Image.Image, size: tuple[int, int] = _DIFF_SIZE
+    first: Image.Image, second: Image.Image, size: tuple[int, int] = _THUMB_SIZE
 ) -> float:
-    """Anteil der deutlich unterschiedlichen Pixel zwischen zwei Bildern (0..1)."""
-    a = first.convert("RGB").resize(size)
-    b = second.convert("RGB").resize(size)
-    a_pixels = list(a.getdata())
-    b_pixels = list(b.getdata())
-    count = len(a_pixels)
-    if count == 0:
-        return 0.0
-    changed = 0
-    for (ar, ag, ab), (br, bg, bb) in zip(a_pixels, b_pixels):
-        if max(abs(ar - br), abs(ag - bg), abs(ab - bb)) > 24:
-            changed += 1
-    return changed / count
+    """Anteil der deutlich unterschiedlichen Bildfelder zwischen zwei Bildern (0..1)."""
+    difference = ImageChops.difference(image_signature(first, size), image_signature(second, size))
+    return _pixels_above(_brightest_channel(difference), _CHANGE_LEVEL) / (size[0] * size[1])

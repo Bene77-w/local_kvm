@@ -14,6 +14,7 @@ from crashcart_mediator import cli
 from crashcart_mediator.client import send_request, socket_path
 from crashcart_mediator.daemon import MediatorDaemon
 from crashcart_mediator.errors import EXIT_CODES, MediatorError
+
 from tests.helpers import fixture_image, make_daemon_mediator
 
 
@@ -79,8 +80,18 @@ class DaemonSocketTests(unittest.TestCase):
                 )
                 self.assertTrue(released_all["released"])
 
+                # Beenden schaltet den Capture-Stream ab: nur der steuernde Agent darf es.
+                with self.assertRaises(MediatorError) as ctx:
+                    send_request(
+                        "stop", {}, controller="agent-a",
+                        state_dir=tmp, auto_start=False, timeout=5.0,
+                    )
+                self.assertEqual(ctx.exception.kind, "busy")
+                with self.assertRaises(MediatorError) as ctx:
+                    send_request("stop", {}, state_dir=tmp, auto_start=False, timeout=5.0)
+                self.assertEqual(ctx.exception.kind, "invalid")
                 stopped = send_request(
-                    "stop", {}, controller="agent-a",
+                    "stop", {}, controller="agent-b",
                     state_dir=tmp, auto_start=False, timeout=5.0,
                 )
                 self.assertTrue(stopped["stopped"])
@@ -140,6 +151,112 @@ class DaemonCancellationTests(unittest.TestCase):
                 thread.join(timeout=3.0)
 
 
+class DaemonEmergencyReleaseTests(unittest.TestCase):
+    def test_release_from_second_client_aborts_running_hold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mediator, port, _ = make_daemon_mediator(tmp, [fixture_image("desktop_valid.png")])
+            _, thread = _start_daemon(tmp, mediator)
+            outcome: dict = {}
+
+            def hold_key():
+                try:
+                    send_request(
+                        "key", {"spec": "a", "hold": 30}, controller="agent-a",
+                        state_dir=tmp, auto_start=False, timeout=40.0,
+                    )
+                except MediatorError as exc:
+                    outcome["error"] = exc
+
+            holder = threading.Thread(target=hold_key)
+            holder.start()
+            try:
+                deadline = time.monotonic() + 3.0
+                while not port.keyboard_reports and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(port.keyboard_reports)
+
+                started = time.monotonic()
+                released = send_request(
+                    "release", {}, state_dir=tmp, auto_start=False, timeout=5.0
+                )
+                self.assertTrue(released["released"])
+                # Wartet nicht die 30 s Haltezeit ab.
+                self.assertLess(time.monotonic() - started, 2.0)
+                holder.join(timeout=3.0)
+                self.assertFalse(holder.is_alive())
+                self.assertEqual(outcome["error"].kind, "cancelled")
+                self.assertEqual(port.keyboard_reports[-1], bytes(8))
+            finally:
+                send_request("stop", {}, controller="agent-a", state_dir=tmp,
+                             auto_start=False, timeout=5.0)
+                thread.join(timeout=3.0)
+                holder.join(timeout=3.0)
+
+
+class DaemonAbortOrderTests(unittest.TestCase):
+    def test_input_queued_before_release_is_cancelled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mediator, port, _ = make_daemon_mediator(tmp, [fixture_image("desktop_valid.png")])
+            daemon = MediatorDaemon(mediator, tmp)
+            outcome: dict = {}
+
+            def queued_key():
+                try:
+                    daemon.handle_request(
+                        {"action": "key", "params": {"spec": "a", "hold": 0}, "controller": "a"}
+                    )
+                except MediatorError as exc:
+                    outcome["error"] = exc
+
+            # Eine laufende Aktion hält den Lock, ein zweiter key wartet bereits.
+            daemon._execution_lock.acquire()
+            waiter = threading.Thread(target=queued_key)
+            waiter.start()
+            time.sleep(0.1)
+            daemon._abort_running_action()  # wie eine eintreffende Not-Freigabe
+            daemon._execution_lock.release()
+            waiter.join(timeout=3.0)
+            self.assertEqual(outcome["error"].kind, "cancelled")
+            self.assertFalse(any(report[2] for report in port.keyboard_reports))
+
+    def test_cleanup_without_lock_leaves_com_port_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mediator, port, capture = make_daemon_mediator(tmp, [fixture_image("desktop_valid.png")])
+            daemon = MediatorDaemon(mediator, tmp)
+            daemon._execution_lock.acquire()  # Aktion hängt am COM-Port
+            try:
+                with mock.patch("crashcart_mediator.daemon.SHUTDOWN_LOCK_TIMEOUT", 0.05):
+                    daemon._cleanup()
+            finally:
+                daemon._execution_lock.release()
+            self.assertEqual(port.parsed_commands, [])
+            self.assertFalse(port.closed)
+            self.assertTrue(capture.stopped)
+
+
+class DaemonScreenViewTests(unittest.TestCase):
+    def test_observer_screenshot_does_not_reset_controller_click_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            desktop = fixture_image("desktop_valid.png")
+            mediator, port, capture = make_daemon_mediator(tmp, [desktop])
+            daemon = MediatorDaemon(mediator, tmp)
+            daemon.handle_request(
+                {"action": "screenshot", "params": {"timeout": 1.0}, "controller": "a"}
+            )
+            # Das Bild ändert sich, ein zuschauender Agent holt einen Screenshot.
+            capture.set(fixture_image("green_valid.png"))
+            daemon.handle_request(
+                {"action": "screenshot", "params": {"timeout": 1.0}, "controller": "watcher"}
+            )
+            # Der steuernde Agent hat das neue Bild nie gesehen: sein Klick ist veraltet.
+            with self.assertRaises(MediatorError) as ctx:
+                daemon.handle_request(
+                    {"action": "click", "params": {"x": 10, "y": 10}, "controller": "a"}
+                )
+            self.assertEqual(ctx.exception.kind, "stale")
+            self.assertEqual(port.abs_reports, [])
+
+
 class _InProcessDaemon:
     """Wie ein gestarteter Daemon-Prozess, läuft aber als Thread mit Fake-Hardware."""
 
@@ -194,7 +311,9 @@ class ClientAutoStartTests(unittest.TestCase):
                 self.assertEqual(len(results), 3)
                 self.assertEqual(len(spawned), 1)
             finally:
-                send_request("stop", {}, state_dir=tmp, auto_start=False, timeout=5.0)
+                send_request(
+                    "stop", {}, controller="test", state_dir=tmp, auto_start=False, timeout=5.0
+                )
                 for process in spawned:
                     process.thread.join(timeout=3.0)
 
@@ -219,7 +338,9 @@ class ClientAutoStartTests(unittest.TestCase):
                 self.assertIn("usb_ready", result)
                 self.assertEqual(len(spawned), 2)
             finally:
-                send_request("stop", {}, state_dir=tmp, auto_start=False, timeout=5.0)
+                send_request(
+                    "stop", {}, controller="test", state_dir=tmp, auto_start=False, timeout=5.0
+                )
                 spawned[-1].thread.join(timeout=3.0)
 
     def test_failed_daemon_start_reports_its_log(self):
@@ -267,6 +388,24 @@ class DaemonControllerAndSerializationTests(unittest.TestCase):
             self.assertGreater(len(port.keyboard_reports), reports_before)
             self.assertEqual(port.keyboard_reports[-1][0], 0)
             self.assertEqual(daemon.active_controller, "a")
+
+    def test_wrong_parameter_types_are_invalid_not_internal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mediator, port, _ = make_daemon_mediator(tmp, [fixture_image("desktop_valid.png")])
+            daemon = MediatorDaemon(mediator, tmp)
+            for action, params in (
+                ("type", {"text": 5}),
+                ("key", {"spec": ["a"]}),
+                ("layout", {"layout": 1}),
+                ("key", {}),
+            ):
+                with self.subTest(action=action, params=params):
+                    with self.assertRaises(MediatorError) as ctx:
+                        daemon.handle_request(
+                            {"action": action, "params": params, "controller": "a"}
+                        )
+                    self.assertEqual(ctx.exception.kind, "invalid")
+            self.assertEqual(port.keyboard_reports, [])
 
     def test_invalid_command_does_not_claim_lease(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -447,6 +586,28 @@ class CliTests(unittest.TestCase):
             self.assertTrue(json.loads(output)["ok"])
             params = patched.call_args.kwargs["params"]
             self.assertEqual(params["output"], str(Path(tmp) / "bild.png"))
+
+    def test_cli_arguments_become_action_params(self):
+        cases = [
+            (["click", "10", "20"], "click", {"x": 10, "y": 20, "button": "left", "hold": 0.05}),
+            (["move", "1", "2"], "move", {"x": 1, "y": 2}),
+            (["layout"], "layout", {}),
+            (["wait", "stable", "--timeout", "2"], "wait_stable", {"timeout": 2.0, "interval": 0.1}),
+            (["type", "ab"], "type", {"text": "ab", "hold": 0.04, "delay": 0.0}),
+        ]
+        for argv, action, params in cases:
+            with self.subTest(argv=argv):
+                code, _, patched = self._run(argv, return_value={})
+                self.assertEqual(code, 0)
+                self.assertEqual(patched.call_args.args[0], action)
+                self.assertEqual(patched.call_args.kwargs["params"], params)
+
+    def test_cli_edge_cases_keep_previous_behaviour(self):
+        _, _, patched = self._run(["screenshot", "--output", ""], return_value={})
+        self.assertNotIn("output", patched.call_args.kwargs["params"])
+        # Ungültiger Timeout geht an den Daemon (Exit 2), der Socket wartet trotzdem.
+        _, _, patched = self._run(["screenshot", "--timeout=-121"], return_value={})
+        self.assertGreaterEqual(patched.call_args.kwargs["timeout"], 120.0)
 
     def test_cli_actions_are_forwarded(self):
         cases = [

@@ -5,9 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
-from PIL import Image
-
-from crashcart_mediator.capture import Capture
 from crashcart_mediator.errors import MediatorError
 from crashcart_mediator.protocol import (
     CMD_GET_INFO,
@@ -15,10 +12,10 @@ from crashcart_mediator.protocol import (
     CMD_MS_ABS,
     CMD_MS_REL,
     Ch9329ProtocolError,
-    checksum,
     encode_frame,
     parse_frame,
 )
+from PIL import Image
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 

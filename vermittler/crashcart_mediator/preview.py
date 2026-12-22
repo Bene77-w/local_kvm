@@ -13,9 +13,9 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Callable, Mapping, Protocol
+from typing import Callable, Mapping
 
-from .lifetime import die_with_parent
+from .lifetime import die_with_parent, stop_process
 
 PREVIEW_DISABLED_VALUES = {"0", "false", "off", "no"}
 DEFAULT_TITLE = "Local KVM – Capture"
@@ -24,13 +24,6 @@ DEFAULT_WIDTH = 480
 DEFAULT_HEIGHT = 270
 MIN_WIDTH = 160
 MIN_HEIGHT = 90
-
-
-class _Process(Protocol):
-    def poll(self) -> int | None: ...
-    def terminate(self) -> None: ...
-    def kill(self) -> None: ...
-    def wait(self, timeout: float | None = None) -> int: ...
 
 
 def preview_enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -50,13 +43,13 @@ class PreviewProcess:
         state_dir: str | Path,
         *,
         env: Mapping[str, str] | None = None,
-        popen: Callable[..., _Process] | None = None,
+        popen: Callable[..., subprocess.Popen] | None = None,
     ):
         self.snapshot_url = snapshot_url
         self.state_dir = Path(state_dir)
         self._env = dict(os.environ if env is None else env)
         self._popen = popen or subprocess.Popen
-        self._process: _Process | None = None
+        self._process: subprocess.Popen | None = None
 
     @property
     def running(self) -> bool:
@@ -115,24 +108,9 @@ class PreviewProcess:
         return True
 
     def stop(self) -> None:
-        process = self._process
-        self._process = None
-        if process is None:
-            return
-        if process.poll() is not None:
-            return
-        try:
-            process.terminate()
-            try:
-                process.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                try:
-                    process.wait(timeout=1.0)
-                except subprocess.TimeoutExpired:
-                    pass
-        except OSError:
-            pass
+        process, self._process = self._process, None
+        if process is not None:
+            stop_process(process)
 
 
 def _acquire_lock(path: Path) -> int | None:

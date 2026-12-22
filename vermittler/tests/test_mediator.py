@@ -1,11 +1,10 @@
 import tempfile
-import time
 import unittest
-
-from PIL import Image, ImageDraw
 
 from crashcart_mediator.errors import MediatorError, NoSignalError
 from crashcart_mediator.protocol import CMD_KB_GENERAL, CMD_MS_ABS, CMD_MS_REL
+from PIL import Image, ImageDraw
+
 from tests.helpers import fixture_image, make_daemon_mediator
 
 
@@ -37,6 +36,12 @@ class MediatorInputTests(unittest.TestCase):
             self.port.keyboard_reports,
             [bytes([0x05, 0, 0x4C, 0, 0, 0, 0, 0]), bytes(8)],
         )
+
+    def test_key_uses_session_layout(self):
+        # Ziel mit deutscher Belegung: `key y` muss die Y-Taste (Usage 0x1D) drücken.
+        self.mediator.layout("de")
+        self.mediator.key("y", hold=0)
+        self.assertEqual(self.port.keyboard_reports[0], bytes([0, 0, 0x1D, 0, 0, 0, 0, 0]))
 
     def test_key_error_releases_all(self):
         def fail(cmd, payload):
@@ -223,6 +228,55 @@ class MediatorInputTests(unittest.TestCase):
         self.assertEqual(ctx.exception.kind, "hardware")
 
     # ---------------------------------------------------- Koordinaten gegen den Screenshot
+
+    def test_release_during_screen_check_prevents_click(self):
+        # Not-Freigabe trifft ein, während die Klickprüfung ein frisches Bild holt.
+        cancelled = []
+        original_fetch = self.capture.fetch
+
+        def fetch_then_cancel(timeout=3.0):
+            cancelled.append(True)
+            return original_fetch(timeout)
+
+        self.capture.fetch = fetch_then_cancel
+        self.mediator.is_cancelled = lambda: bool(cancelled)
+        with self.assertRaises(MediatorError) as ctx:
+            self.mediator.click(10, 10)
+        self.assertEqual(ctx.exception.kind, "cancelled")
+        # Nur die Freigabe an der bisherigen Position, kein Bewegen, kein Drücken.
+        unchanged = bytes([0x02, 0x00, 0x00, 0x08, 0x00, 0x08, 0x00])
+        self.assertEqual(set(self.port.abs_reports), {unchanged})
+
+    def test_release_after_first_report_stops_further_mouse_input(self):
+        # Not-Freigabe trifft ein, sobald der erste Report gesendet ist: danach
+        # darf nichts mehr bewegt oder gedrückt werden, nur noch freigegeben.
+        actions = {
+            "click": lambda: self.mediator.click(10, 10),
+            "drag": lambda: self.mediator.drag(10, 10, 200, 200),
+            "rclick": lambda: self.mediator.rclick(300, 0),
+            "rmove": lambda: self.mediator.rmove(500, 0),
+            "scroll": lambda: self.mediator.scroll(300),
+        }
+        for name, action in actions.items():
+            with self.subTest(action=name):
+                self.port.abs_reports.clear()
+                self.port.rel_reports.clear()
+                self.port.parsed_commands.clear()
+                self.mediator.is_cancelled = lambda: len(self.port.parsed_commands) >= 1
+                try:
+                    with self.assertRaises(MediatorError) as ctx:
+                        action()
+                finally:
+                    self.mediator.is_cancelled = lambda: False
+                self.assertEqual(ctx.exception.kind, "cancelled")
+                effective = [
+                    report
+                    for report in self.port.abs_reports + self.port.rel_reports
+                    if report[1] != 0 or report[0] == 0x01 and report[2:] != bytes(3)
+                ]
+                # Höchstens der erste Report wirkte; danach kein Tastendruck, kein Schritt.
+                self.assertLessEqual(len(effective), 1, effective)
+                self.assertFalse(any(report[1] for report in self.port.abs_reports + self.port.rel_reports))
 
     def test_click_is_refused_when_screen_changed_since_screenshot(self):
         # LightDM-Fall: Menü klappt auf (ca. 140×70 px bei 1920×1080), Klick ohne neuen Screenshot

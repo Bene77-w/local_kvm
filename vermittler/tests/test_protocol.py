@@ -1,6 +1,10 @@
 import unittest
 
-from crashcart_mediator.geometry import chunk_relative, scale_dimensions, screenshot_to_abs
+from crashcart_mediator.geometry import (
+    chunk_relative,
+    scale_dimensions,
+    screenshot_to_abs,
+)
 from crashcart_mediator.protocol import (
     CMD_GET_INFO,
     CMD_KB_GENERAL,
@@ -9,7 +13,6 @@ from crashcart_mediator.protocol import (
     Ch9329ProtocolError,
     Ch9329StatusError,
     abs_mouse_payload,
-    checksum,
     encode_frame,
     keyboard_report,
     parse_frame,
@@ -18,6 +21,7 @@ from crashcart_mediator.protocol import (
     response_data,
 )
 from crashcart_mediator.serial_port import Ch9329Client
+
 from tests.helpers import FakeCh9329ComPort
 
 

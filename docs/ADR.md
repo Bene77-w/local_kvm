@@ -26,4 +26,12 @@ Vor `move`, `click`, `double-click`, `right-click` und `drag` vergleicht der Ver
 
 ## Eingaben brauchen eine Agentenkennung, die Not-Freigabe nicht
 
-Ohne `--controller`/`CRASHCART_CONTROLLER` lehnt der Daemon Eingaben ab; der frühere Standard `default` ließ zwei Agenten ohne Kennung unbemerkt gleichzeitig steuern. Lesebefehle und `release` bleiben ohne Kennung erlaubt, `release` auch während ein anderer Agent steuert und ohne die Lease zu übernehmen, weil Freigeben nichts auslöst, eine blockierte Freigabe aber Tasten hängen lässt.
+Ohne `--controller`/`CRASHCART_CONTROLLER` lehnt der Daemon Eingaben ab; der frühere Standard `default` ließ zwei Agenten ohne Kennung unbemerkt gleichzeitig steuern. Lesebefehle und `release` bleiben ohne Kennung erlaubt, `release` auch während ein anderer Agent steuert und ohne die Lease zu übernehmen, weil Freigeben nichts auslöst, eine blockierte Freigabe aber Tasten hängen lässt. `stop` zählt als Eingabe: Es schaltet den Capture-Stream ab, und ohne Stream meldet der MS2109 dem Ziel kein HDMI mehr.
+
+## Not-Freigabe unterbricht laufende Aktionen
+
+Der Daemon nimmt jede Verbindung in einem eigenen Thread an, führt Aktionen aber weiter nacheinander aus. `release` erhöht vor dem Warten einen Abbruchzähler. Jede Anfrage merkt sich den Zählerstand bei Annahme und prüft ihn vor jedem Eingabe-Report und in jeder Warteschleife; laufende und schon wartende Aktionen brechen mit `cancelled` ab, nur Freigabe-Reports gehen danach noch hinaus. Bekommt das Beenden den Ausführungslock nicht binnen 5 s, rührt es den COM-Port nicht an und überlässt das Loslassen dem Firmware-Watchdog. Bei rein serieller Annahme wartete `release` hinter einem `type` oder `key --hold`, also genau dann, wenn es gebraucht wird. Parallele Ausführung kam nicht in Frage, weil sich Befehle am COM-Port nicht überlappen dürfen.
+
+## Klickbezug je Agent
+
+Bezugsbild für die Aktualitätsprüfung und Basis für `wait change` hält der Daemon je Agentenkennung. Mit einem gemeinsamen Bezugsbild verschob der Screenshot eines zuschauenden Agenten die Prüfung: Der steuernde Agent konnte nach einem Bildwechsel, den er nie gesehen hatte, mit alten Koordinaten klicken. Das Tastaturlayout bleibt gemeinsam, weil es eine Eigenschaft des Ziels ist.
