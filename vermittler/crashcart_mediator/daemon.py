@@ -197,8 +197,9 @@ class MediatorDaemon:
             # als gescheitert melden, sonst wiederholt der Agent sie.
             try:
                 result["screenshot"] = self.mediator.settle_and_screenshot(before)
-            except MediatorError as exc:
-                result["screenshot"] = {"error": str(exc), "kind": exc.kind}
+            except Exception as exc:  # auch OSError, z. B. Platte voll
+                kind = exc.kind if isinstance(exc, MediatorError) else "internal"
+                result["screenshot"] = {"error": str(exc), "kind": kind}
         now = time.monotonic()
         if mutating:
             self.active_controller = controller

@@ -3,6 +3,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from crashcart_mediator.daemon import MediatorDaemon
 from crashcart_mediator.errors import MediatorError, NoSignalError
@@ -82,6 +83,46 @@ class AgentFeatureTests(unittest.TestCase):
         self.assertEqual(result["keys"], [0x04])
         self.assertEqual(result["screenshot"]["kind"], "timeout")
         self.assertEqual(self.port.keyboard_reports[-1], bytes(8))
+
+    def test_unwritable_screenshot_does_not_fail_the_input(self):
+        failure = OSError(28, "No space left on device")
+        with mock.patch("crashcart_mediator.mediator.save_screenshot", side_effect=failure):
+            result = self.request("key", spec="a", hold=0, screenshot=True)
+        self.assertEqual(result["screenshot"]["kind"], "internal")
+        self.assertIn("No space left", result["screenshot"]["error"])
+        self.assertEqual(self.daemon.active_controller, "agent")
+
+    def test_changed_describes_the_delivered_image(self):
+        # Das Ziel reagiert erst, nachdem das Bild schon als stehend galt.
+        self.capture.frames.clear()
+        late = Image.new("RGB", (1920, 1080), (200, 30, 30))
+        wait_stable = self.mediator.wait_stable
+
+        def stable_then_reaction(**kwargs):
+            result = wait_stable(**kwargs)
+            self.capture.frames[:] = [late]
+            return result
+
+        self.mediator.wait_stable = stable_then_reaction
+        shot = self.request("key", spec="Return", hold=0, screenshot=True)["screenshot"]
+        with Image.open(shot["path"]) as saved:
+            self.assertEqual(saved.convert("RGB").getpixel((5, 5)), (200, 30, 30))
+        self.assertTrue(shot["changed"])
+
+    def test_changed_reports_a_faint_highlight(self):
+        self.capture.frames.clear()
+        faint = Image.new("RGB", (1920, 1080), (60, 60, 60))
+        self.capture.set(faint)
+        marked = faint.copy()
+        marked.paste((72, 72, 72), (100, 100, 700, 150))
+        self._react_with(marked)
+        shot = self.request("key", spec="Down", hold=0, screenshot=True)["screenshot"]
+        self.assertTrue(shot["changed"])
+
+    def test_tiny_region_still_yields_a_pixel(self):
+        self.request("screenshot", timeout=1.0)
+        part = self.request("screenshot", timeout=1.0, region=[10, 10, 0.2, 0.2])
+        self.assertEqual((part["width"], part["height"]), (1, 1))
 
     def test_screenshot_flag_must_be_boolean(self):
         with self.assertRaises(MediatorError) as ctx:

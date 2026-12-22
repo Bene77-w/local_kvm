@@ -47,11 +47,14 @@ Klicks, `move`, `scroll`, `rmove`, `rclick`, `drag`) nimmt `--screenshot`.
 Dann wartet der Vermittler bis 1 s auf eine Bildänderung und bis 10 s auf
 ein stehendes Bild und liefert unter `screenshot` Pfad, Größe sowie
 `changed`/`stable`. Verglichen wird mit dem Bild direkt vor der Eingabe, auf
-voller Auflösung. `changed: false` heißt: die Eingabe hat sichtbar nichts
-bewirkt. `changed: true` kann auch ein blinkender Cursor oder die Uhr sein;
-ob die Eingabe das Richtige bewirkt hat, zeigt nur das Bild. Scheitert nur das Bild, meldet die Antwort die Eingabe trotzdem
-als erfolgt (`screenshot.error`); dann nicht wiederholen, sondern
-`screenshot` holen.
+voller Auflösung. `changed: false` heißt: bis zum Screenshot (gut 1 s) hat
+sich sichtbar nichts getan. Programmstart, Installer oder Speichern im BIOS
+können länger brauchen; deshalb vor dem Wiederholen erst `wait change` oder
+einen neuen `screenshot` holen. `changed: true` kann auch vom Mauszeiger,
+einem blinkenden Cursor oder der Uhr kommen; ob die Eingabe das Richtige
+bewirkt hat, zeigt nur das Bild. Scheitert nur das Bild, meldet die Antwort
+die Eingabe trotzdem als erfolgt (`screenshot.error`); dann nicht
+wiederholen, sondern `screenshot` holen.
 
 ```bash
 crashcart key Down --screenshot
@@ -124,7 +127,8 @@ crashcart layout           # aktuelles Layout abfragen
 - Ziffernblock: `kp0`–`kp9`, `kpplus`, `kpminus`, `kpmultiply`,
   `kpdivide`, `kpenter`, `kpdot`; dazu `menu`. Viele BIOS ändern Werte mit
   `kpplus`/`kpminus` oder `F5`/`F6`; die Hilfezeile am Bildrand nennt die
-  Tasten.
+  Tasten. `kp0`–`kp9` und `kpdot` tippen nur bei aktivem NumLock Ziffern
+  (`info`: `leds` Bit 0), sonst wirken sie als Pfeile, Pos1, Entf usw.
 - `key --hold <s>` hält eine Taste beliebig lange; der Vermittler frischt
   den Zustand auf, sodass auch Halten über 2 s funktioniert.
 - `repeat` drückt eine Taste über einen Zeitraum wiederholt (Boot-Fenster).
@@ -169,8 +173,9 @@ crashcart drag 100 100 500 300 --duration 0.4
 - Absolute Koordinaten gelten im zuletzt ausgelieferten Screenshot
   (siehe oben). Ohne vorherigen `screenshot` lehnt der Vermittler sie ab.
   Ein dunkler Bildschirm (Standby, Bildschirmschoner) wird mit
-  `key Shift` oder `rmove 1 0` geweckt, nicht mit einem Klick. `click`/`double-click`/`right-click`/`drag` nutzen die
-  absolute Maus für Linux-Desktop und Installer.
+  `key Shift` oder `rmove 1 0` geweckt, nicht mit einem Klick.
+  `click`/`double-click`/`right-click`/`drag` nutzen die absolute Maus für
+  Linux-Desktop und Installer.
 - `scroll` nutzt die zuletzt gesetzte absolute Mausposition (anfangs
   Bildmitte) und scrollt an dieser Stelle. Nach einer Zeigerbewegung kann
   die erste Raste wirkungslos bleiben.
@@ -209,7 +214,8 @@ crashcart release-controller
   Tastatur-LEDs, Schlafstatus, aktuelles Layout, letzte Screenshotgröße und
   unter `capture.signal` den Bildzustand: `ok` (Bild da), `placeholder`
   (Stick liefert Schwarz/Grün/„NO SIGNAL“: Ziel aus, im Standby oder ohne
-  Grafikausgabe), `offline` (Stream ohne Eingangssignal) oder `error`
+  Grafikausgabe), `offline` (Stream ohne Eingangssignal,
+  beim Streamstart auch ein einzelnes kaputtes Bild) oder `error`
   (Stream läuft nicht; Meldung in `capture.error`). Bei schwarzem Bild oder
   Timeout zuerst `info` aufrufen.
 - Es gibt höchstens einen aktiven steuernden Agenten (Kennung über

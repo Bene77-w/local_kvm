@@ -287,18 +287,9 @@ class Mediator:
             output = _text(output, "output")
         box = self._region_box(region) if region is not None else None
         frame = self._wait_valid_frame(timeout=timeout)
-        if output:
-            path = Path(output)
-        else:
-            self._screenshot_counter += 1
-            path = self.screenshots_dir / f"screenshot-{int(time.time() * 1000)}-{self._screenshot_counter}.png"
+        path = Path(output) if output else self._screenshot_path()
         if box is None:
-            width, height = save_screenshot(frame, path, self.max_screenshot_width)
-            self.view.screenshot = DeliveredScreenshot(
-                image_signature(frame, STALE_SIGNATURE_SIZE), width, height
-            )
-            self.view.wait_baseline = image_signature(frame)
-            return {"path": str(path.resolve()), "width": width, "height": height}
+            return self._deliver_screenshot(frame, path)
         shown_width, shown_height = scale_dimensions(frame.width, frame.height, self.max_screenshot_width)
         delivered = self.view.screenshot
         if delivered is None or (shown_width, shown_height) != (delivered.width, delivered.height):
@@ -306,7 +297,12 @@ class Mediator:
         scale = frame.width / shown_width
         x, y, w, h = box
         crop = frame.crop(
-            (round(x * scale), round(y * scale), round((x + w) * scale), round((y + h) * scale))
+            (
+                math.floor(x * scale),
+                math.floor(y * scale),
+                min(frame.width, math.ceil((x + w) * scale)),
+                min(frame.height, math.ceil((y + h) * scale)),
+            )
         )
         width, height = save_screenshot(crop, path, max_width=crop.width)
         return {
@@ -316,6 +312,20 @@ class Mediator:
             "region": [x, y, w, h],
             "scale": scale,
         }
+
+    def _screenshot_path(self) -> Path:
+        self._screenshot_counter += 1
+        name = f"screenshot-{int(time.time() * 1000)}-{self._screenshot_counter}.png"
+        return self.screenshots_dir / name
+
+    def _deliver_screenshot(self, frame: Image.Image, path: Path) -> dict:
+        """Speichert das Bild und macht es zum Bezug für Klicks und `wait change`."""
+        width, height = save_screenshot(frame, path, self.max_screenshot_width)
+        self.view.screenshot = DeliveredScreenshot(
+            image_signature(frame, STALE_SIGNATURE_SIZE), width, height
+        )
+        self.view.wait_baseline = image_signature(frame)
+        return {"path": str(path.resolve()), "width": width, "height": height}
 
     def _region_box(self, region: object) -> tuple[float, float, float, float]:
         if not isinstance(region, (list, tuple)) or len(region) != 4:
@@ -368,10 +378,10 @@ class Mediator:
                 if exc.kind != "timeout":
                     raise
                 observed[name] = False
+        after = self._wait_valid_frame()
         if not observed["changed"]:
-            after = self._wait_valid_frame()
             observed["changed"] = before is None or has_visible_change(before, after)
-        return {**self.screenshot(), **observed}
+        return {**self._deliver_screenshot(after, self._screenshot_path()), **observed}
 
     # ------------------------------------------------------------------ Tastatur
 
