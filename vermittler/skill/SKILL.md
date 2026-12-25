@@ -211,7 +211,8 @@ crashcart release-controller
   (auch Strg+C oder Client-Timeout während `type`, `repeat` oder
   `--hold`); trotzdem am Ende und nach Fehlermeldungen `release` aufrufen.
 - `info` liefert Firmware-Version, Ziel-USB-Status (`usb_ready`),
-  Tastatur-LEDs, Schlafstatus, aktuelles Layout, letzte Screenshotgröße und
+  Tastatur-LEDs, Schlafstatus, aktuelles Layout, letzte Screenshotgröße,
+  Adresse des Live-Bilds (`stream_url`, nur auf dem Host erreichbar) und
   unter `capture.signal` den Bildzustand: `ok` (Bild da), `placeholder`
   (Stick liefert Schwarz/Grün/„NO SIGNAL“: Ziel aus, im Standby oder ohne
   Grafikausgabe), `offline` (Stream ohne Eingangssignal,

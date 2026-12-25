@@ -112,6 +112,8 @@ class FakeCh9329ComPort:
 
 
 class FakeCapture:
+    stream_url = "http://127.0.0.1:18080/stream"
+
     def __init__(self, frames: list[Image.Image] | None = None, repeat_last: bool = True):
         self.frames = list(frames or [])
         self.repeat_last = repeat_last

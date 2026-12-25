@@ -746,6 +746,7 @@ class Mediator:
         result.update(
             {
                 "capture": self._capture_status(),
+                "stream_url": self.capture.stream_url,
                 "layout": self._layout,
                 "last_screenshot_size": (
                     [self.view.screenshot.width, self.view.screenshot.height]
