@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -38,6 +39,9 @@ MAX_KEY_COUNT = 100
 MAX_KEY_STEPS = 50
 # So viele automatisch benannte Screenshots bleiben liegen, bis der Daemon endet.
 KEPT_SCREENSHOTS = 20
+_AUTOMATIC_SCREENSHOT = re.compile(r"screenshot-\d+-\d+\.png")
+# So lange wartet `keys` vor jedem Schritt auf ein Bild, ohne das es nichts prüfen könnte.
+KEYS_SIGNAL_TIMEOUT = 2.0
 MAX_RELATIVE_DISTANCE = 20000
 
 # Gedrückte Zustände vor dem Freigabe-Watchdog der Firmware (2 s) erneut senden.
@@ -308,7 +312,7 @@ class Mediator:
             )
         )
         width, height = save_screenshot(crop, path, max_width=crop.width)
-        self.discard_screenshots(keep=KEPT_SCREENSHOTS)
+        self.discard_screenshots(just_saved=path)
         return {
             "path": str(path.resolve()),
             "width": width,
@@ -322,11 +326,18 @@ class Mediator:
         name = f"screenshot-{int(time.time() * 1000)}-{self._screenshot_counter}.png"
         return self.screenshots_dir / name
 
-    def discard_screenshots(self, keep: int = 0) -> None:
-        """Löscht automatisch benannte Screenshots bis auf die `keep` neuesten."""
-        # Der Zeitstempel im Namen sortiert nach Alter; eigene Dateien (`output`) bleiben.
-        paths = sorted(self.screenshots_dir.glob("screenshot-*.png"), reverse=True)
-        for path in paths[keep:]:
+    def discard_screenshots(self, just_saved: Path | None = None) -> None:
+        """Löscht automatisch benannte Screenshots; mit `just_saved` nur die ältesten.
+
+        Eigene Dateien (`output`) bleiben. Das eben gespeicherte Bild bleibt auch,
+        wenn sein Zeitstempel nach einer Uhrumstellung der älteste ist.
+        """
+        paths = sorted(
+            path
+            for path in self.screenshots_dir.glob("screenshot-*.png")
+            if _AUTOMATIC_SCREENSHOT.fullmatch(path.name) and path != just_saved
+        )
+        for path in paths[: 1 - KEPT_SCREENSHOTS] if just_saved else paths:
             try:
                 path.unlink()
             except OSError:
@@ -335,7 +346,7 @@ class Mediator:
     def _deliver_screenshot(self, frame: Image.Image, path: Path) -> dict:
         """Speichert das Bild und macht es zum Bezug für Klicks und `wait change`."""
         width, height = save_screenshot(frame, path, self.max_screenshot_width)
-        self.discard_screenshots(keep=KEPT_SCREENSHOTS)
+        self.discard_screenshots(just_saved=path)
         self.view.screenshot = DeliveredScreenshot(
             image_signature(frame, STALE_SIGNATURE_SIZE), width, height
         )
@@ -457,8 +468,10 @@ class Mediator:
     def keys(self, steps: list[str]) -> dict:
         """Sendet eine Tastenfolge, z. B. einen festen Menüweg `ps`, `up`, `right:8`.
 
-        Nach jedem Schritt wartet sie auf ein stehendes Bild. Bleibt es aus, endet
-        die Folge dort, damit keine Taste in einem unerwarteten Menü landet.
+        Nach jedem Schritt wartet sie auf ein stehendes Bild. Bleibt es aus oder
+        fehlt das Bildsignal, endet die Folge dort. Ob das Bild das erwartete ist,
+        prüft sie nicht: Reagiert das Ziel erst nach über einer Sekunde, geht der
+        nächste Schritt noch an das alte Bild.
         """
         if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_KEY_STEPS:
             raise MediatorError(f"steps braucht 1 bis {MAX_KEY_STEPS} Schritte", "invalid")
@@ -466,7 +479,7 @@ class Mediator:
         done = []
         for number, (step, (spec, count)) in enumerate(zip(steps, parsed, strict=True), start=1):
             try:
-                before = self.frame_before_input()
+                before = self._wait_valid_frame(timeout=KEYS_SIGNAL_TIMEOUT)
                 self.key(spec, count=count)
                 observed = self._settle(before)
                 if not observed["stable"]:

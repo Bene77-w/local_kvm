@@ -8,9 +8,9 @@ description: Vor jedem Zugriff auf Capture-Stick, ESP32 oder Zielgerät laden. B
 Du steuerst ein Zielgerät (`nuk`), das nur über HDMI-Bild und USB-HID
 erreichbar ist. Der Vermittler auf dem Host hält Capture-Stick und COM-Port
 exklusiv; öffne niemals selbst `/dev/video*` oder `/dev/tty*`. Ist das Ziel
-eine PS4, lies zusätzlich [PS4.md](PS4.md). Nutze nur die CLI (im Repo `vermittler/bin/crashcart`, im PATH ggf. `crashcart`). Jeder
-Befehl gibt JSON aus (auch Syntaxfehler) und liefert Exit-Codes: `0` Erfolg,
-`1` interner Fehler, `2` ungültige Eingabe, `3` Timeout, `4`
+eine PS4, lies zusätzlich [PS4.md](PS4.md). Nutze nur die CLI (im Repo
+`vermittler/bin/crashcart`, im PATH ggf. `crashcart`). Jeder Befehl gibt
+JSON aus (auch Syntaxfehler) und liefert Exit-Codes: `0` Erfolg, `1` interner Fehler, `2` ungültige Eingabe, `3` Timeout, `4`
 Hardware-/Capture-/Gerätefehler, `5` anderer steuernder Agent aktiv, `6`
 Screenshot veraltet (`stale`), `7` abgebrochen (`cancelled`), `130` per
 Strg+C abgebrochen.
@@ -36,14 +36,15 @@ Arbeite immer in dieser Schleife:
 
 1. `screenshot` holen und das Bild ansehen.
 2. Genau **eine** Aktion ausführen (Taste, Klick, Text, Scrollen usw.).
+   Ausnahme: ein bekannter Menüweg mit `keys`.
 3. Auf die Reaktion warten: `wait change` (Bild anders als der letzte
    Screenshot) oder `wait stable` (Bild steht wieder). Nach jedem
    Signalwechsel (Boot, BIOS→Bootloader, Installer-Start, Auflösungswechsel)
    **erst** `wait stable`, dann `screenshot`; niemals blind weiterklicken.
 4. Neuen Screenshot holen und prüfen, ob die Aktion gewirkt hat.
 
-Schritte 2–4 gehen in einem Aufruf: Jede Eingabe (`key`, `repeat`, `type`,
-Klicks, `move`, `scroll`, `rmove`, `rclick`, `drag`) nimmt `--screenshot`.
+Schritte 2–4 gehen in einem Aufruf: Jede Eingabe (`key`, `keys`, `repeat`,
+`type`, Klicks, `move`, `scroll`, `rmove`, `rclick`, `drag`) nimmt `--screenshot`.
 Dann wartet der Vermittler bis 1 s auf eine Bildänderung und bis 10 s auf
 ein stehendes Bild und liefert unter `screenshot` Pfad, Größe sowie
 `changed`/`stable`. Verglichen wird mit dem Bild direkt vor der Eingabe, auf
@@ -134,7 +135,8 @@ crashcart layout           # aktuelles Layout abfragen
 - `keys <taste[:anzahl]> …` sendet eine Tastenfolge und wartet nach jedem
   Schritt auf ein stehendes Bild (`keys up:25 down:6 Return --screenshot`).
   Steht das Bild nicht still, endet die Folge dort, und der Fehler nennt den
-  Schritt. Nur für bekannte Menüwege, deren Zwischenbilder keine
+  Schritt. Ob das richtige Menü zu sehen ist, prüft nur dein Blick auf den
+  Screenshot. Nur für bekannte Menüwege, deren Zwischenbilder keine
   Entscheidung verlangen; Speichern, Bestätigen und Umschalten einzeln mit
   `key` senden.
 - `key --hold <s>` hält eine Taste beliebig lange; der Vermittler frischt

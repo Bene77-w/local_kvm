@@ -31,13 +31,17 @@ sich ihre Position, haben aber feste Enden: erst ans Ende fahren, dann
 zählen. In der oberen Leiste immer von links zählen, denn rechts neben
 „Einstellungen“ liegt „Power“.
 
+`keys` wartet auf ein stehendes Bild, erkennt aber nicht, welches Menü es
+zeigt. Deshalb endet ein Aufruf spätestens mit dem ersten `cross`; erst
+wenn der Screenshot die erwartete Seite zeigt, folgt der nächste Aufruf.
+
 ```bash
-# aus einer App oder einem Menü zu Einstellungen > Netzwerk
-crashcart keys ps up left:12 right:8 cross up:25 down:6 cross --screenshot
-# vom Startbildschirm aus ohne `ps`
+# aus einer App oder einem Menü zu den Einstellungen
+crashcart keys ps up left:12 right:8 cross --screenshot
+# dasselbe vom Startbildschirm aus, ohne `ps`
 crashcart keys up left:12 right:8 cross --screenshot
-# schon in der Einstellungsliste: zu System
-crashcart keys up:25 down:21 cross --screenshot
+# Einstellungsliste ist zu sehen: weiter zu Netzwerk
+crashcart keys up:25 down:6 cross --screenshot
 ```
 
 Position in der Einstellungsliste, gezählt mit `down` ab dem oberen Ende:
@@ -72,8 +76,8 @@ Dort nicht blind zählen, sondern den Screenshot ansehen.
 
 - Ohne Internetverbindung zeigt der Browser beim Start eine Fehlermeldung;
   mit `circle` schließen.
-- `up --hold 1.5` springt vom Seiteninhalt in die Adresszeile, `cross` öffnet
-  sie. Mit `key ctrl+a` den Inhalt markieren, dann `type` und `cross`.
+- `key up --hold 1.5` springt vom Seiteninhalt in die Adresszeile, `key cross`
+  öffnet sie. Mit `key ctrl+a` den Inhalt markieren, dann `type` und `cross`.
 - `triangle` öffnet die Suche, `square` schaltet Vollbild um, `options`
   enthält Verlauf, Lesezeichen und Zoom, `circle` geht zurück.
 - Wie gut sich Links auf einer geladenen Seite ansteuern lassen, ist noch

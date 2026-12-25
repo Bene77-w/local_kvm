@@ -171,8 +171,39 @@ class AgentFeatureTests(unittest.TestCase):
             self.assertEqual(ctx.exception.kind, "invalid")
         self.assertEqual(self.port.keyboard_reports, [])
 
+    def test_new_screenshot_survives_a_clock_set_back(self):
+        for _ in range(20):
+            self.request("screenshot", timeout=1.0)
+        with mock.patch("crashcart_mediator.mediator.time.time", return_value=1_600_000_000):
+            shot = self.request("screenshot", timeout=1.0)
+        self.assertTrue(Path(shot["path"]).exists())
+
+    def test_keys_needs_an_image_before_the_first_press(self):
+        self.capture.frames.clear()
+        self.capture.set(fixture_image("placeholder_black.jpg"))
+        with mock.patch("crashcart_mediator.mediator.KEYS_SIGNAL_TIMEOUT", 0.05):
+            with self.assertRaises(MediatorError) as ctx:
+                self.request("keys", steps=["up", "Return"])
+        self.assertEqual(ctx.exception.kind, "timeout")
+        self.assertIn("Bildsignal", str(ctx.exception))
+        self.assertFalse(any(report[2] for report in self.port.keyboard_reports))
+
+    def test_emergency_release_ends_keys_while_waiting_for_the_image(self):
+        wait_stable = self.mediator.wait_stable
+
+        def release_arrives(**kwargs):
+            self.daemon._abort_running_action()  # wie eine eintreffende Not-Freigabe
+            return wait_stable(**kwargs)
+
+        self.mediator.wait_stable = release_arrives
+        with self.assertRaises(MediatorError) as ctx:
+            self.request("keys", steps=["up", "Return"])
+        self.assertEqual(ctx.exception.kind, "cancelled")
+        self.assertNotIn(0x28, [report[2] for report in self.port.keyboard_reports])
+
     def test_only_recent_screenshots_are_kept_until_the_daemon_ends(self):
-        own = Path(self.tmp.name) / "eigenes.png"
+        # Auch im Ordner der automatischen Bilder bleibt eine eigene Datei liegen.
+        own = self.mediator.screenshots_dir / "screenshot-bios.png"
         self.request("screenshot", timeout=1.0, output=str(own))
         paths = [Path(self.request("screenshot", timeout=1.0)["path"]) for _ in range(23)]
         self.assertEqual([path.exists() for path in paths], [False] * 3 + [True] * 20)
