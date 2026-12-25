@@ -210,10 +210,11 @@ crashcart release-controller
   enden mit Exit-Code 7, ohne danach noch etwas zu drücken oder zu bewegen. Der Vermittler gibt auch bei jedem Fehler und Abbruch frei
   (auch Strg+C oder Client-Timeout während `type`, `repeat` oder
   `--hold`); trotzdem am Ende und nach Fehlermeldungen `release` aufrufen.
-- Meldet ein Befehl „Verbindung zu … verloren“ (Exit-Code 4), war das
-  COM-Kabel getrennt. Den Vermittler nicht neu starten: Sobald das Kabel
-  steckt, verbindet er sich beim nächsten Befehl neu. Die gemeldete Eingabe
-  kann schon gewirkt haben; vor dem Wiederholen `screenshot` holen.
+- Meldet ein Befehl „Verbindung zu … verloren“ oder „COM-Port … nicht
+  verfügbar“ (Exit-Code 4), ist oder war das COM-Kabel getrennt. Den
+  Vermittler nicht neu starten: Sobald das Kabel steckt, verbindet er sich
+  beim nächsten Befehl neu. Die gemeldete Eingabe kann schon gewirkt haben;
+  vor dem Wiederholen `screenshot` holen.
 - `info` liefert Firmware-Version, Ziel-USB-Status (`usb_ready`),
   Tastatur-LEDs, Schlafstatus, aktuelles Layout, letzte Screenshotgröße,
   Adresse des Live-Bilds (`stream_url`, nur auf dem Host erreichbar) und

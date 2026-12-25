@@ -4,6 +4,7 @@ import os
 import select
 import tempfile
 import threading
+import time
 import tty
 import unittest
 from pathlib import Path
@@ -91,6 +92,30 @@ class SerialReconnectTests(unittest.TestCase):
         self.assert_hardware_error("key", spec="b", hold=0)
         self.request("key", spec="c", hold=0)
         self.assertEqual(self.pressed_keys(), [0x04, 0x06])
+
+    def test_replug_while_key_is_held_releases_without_pressing_again(self):
+        errors: list[MediatorError] = []
+
+        def hold_key():
+            try:
+                self.request("key", spec="a", hold=30)
+            except MediatorError as exc:
+                errors.append(exc)
+
+        holder = threading.Thread(target=hold_key, daemon=True)
+        holder.start()
+        deadline = time.monotonic() + 3.0
+        while not self.pressed_keys() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.esp32.unplug()
+        presses = self.pressed_keys()
+        self.assertTrue(presses)
+        self.esp32.plug()
+        holder.join(timeout=3.0)
+
+        self.assertEqual([exc.exit_code for exc in errors], [4])
+        self.assertEqual(self.pressed_keys(), presses)
+        self.assertEqual(self.esp32.firmware.keyboard_reports[-1], bytes(8))
 
 
 if __name__ == "__main__":
