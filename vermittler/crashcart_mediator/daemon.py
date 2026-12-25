@@ -33,12 +33,13 @@ ACTION_METHODS = {
 
 # Eingaben, nach denen `screenshot: true` auf die Reaktion wartet und ein Bild liefert.
 OBSERVABLE_ACTIONS = {
-    "key", "repeat", "type", "click", "double_click", "right_click", "move",
+    "key", "keys", "repeat", "type", "click", "double_click", "right_click", "move",
     "scroll", "rmove", "rclick", "drag",
 }
 ACTION_PARAMS = {
     "screenshot": ("timeout", "output", "region"),
     "key": ("spec", "hold", "count", "interval"),
+    "keys": ("steps",),
     "repeat": ("spec", "duration", "interval", "hold"),
     "type": ("text", "layout", "hold", "delay"),
     "layout": ("layout",),
@@ -237,6 +238,7 @@ class MediatorDaemon:
             # Gedrückte Tasten gibt der Firmware-Watchdog nach 2 s frei, den Port
             # schließt das Prozessende.
             self.mediator.capture.stop()
+            self.mediator.discard_screenshots()
         finally:
             if locked:
                 self._execution_lock.release()

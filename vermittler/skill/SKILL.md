@@ -1,16 +1,16 @@
 ---
 name: os-install-crashcart
-description: Vor jedem Zugriff auf Capture-Stick, ESP32 oder Zielgerät laden. Bedient ein Zielgerät über das portable KVM-Crashcart (Screenshot, Tastatur, Maus, Warten) für BIOS/UEFI, Bootmenüs und OS-Installationen.
+description: Vor jedem Zugriff auf Capture-Stick, ESP32 oder Zielgerät laden. Bedient ein Zielgerät über das portable KVM-Crashcart (Screenshot, Tastatur, Maus, Warten) für BIOS/UEFI, Bootmenüs, OS-Installationen und die PS4.
 ---
 
 # OS-Install-Crashcart bedienen
 
 Du steuerst ein Zielgerät (`nuk`), das nur über HDMI-Bild und USB-HID
 erreichbar ist. Der Vermittler auf dem Host hält Capture-Stick und COM-Port
-exklusiv; öffne niemals selbst `/dev/video*` oder `/dev/tty*`. Nutze nur die
-CLI (im Repo `vermittler/bin/crashcart`, im PATH ggf. `crashcart`). Jeder
-Befehl gibt JSON aus (auch Syntaxfehler) und liefert Exit-Codes: `0` Erfolg,
-`1` interner Fehler, `2` ungültige Eingabe, `3` Timeout, `4`
+exklusiv; öffne niemals selbst `/dev/video*` oder `/dev/tty*`. Ist das Ziel
+eine PS4, lies zusätzlich [PS4.md](PS4.md). Nutze nur die CLI (im Repo
+`vermittler/bin/crashcart`, im PATH ggf. `crashcart`). Jeder Befehl gibt
+JSON aus (auch Syntaxfehler) und liefert Exit-Codes: `0` Erfolg, `1` interner Fehler, `2` ungültige Eingabe, `3` Timeout, `4`
 Hardware-/Capture-/Gerätefehler, `5` anderer steuernder Agent aktiv, `6`
 Screenshot veraltet (`stale`), `7` abgebrochen (`cancelled`), `130` per
 Strg+C abgebrochen.
@@ -36,14 +36,15 @@ Arbeite immer in dieser Schleife:
 
 1. `screenshot` holen und das Bild ansehen.
 2. Genau **eine** Aktion ausführen (Taste, Klick, Text, Scrollen usw.).
+   Ausnahme: ein bekannter Menüweg mit `keys`.
 3. Auf die Reaktion warten: `wait change` (Bild anders als der letzte
    Screenshot) oder `wait stable` (Bild steht wieder). Nach jedem
    Signalwechsel (Boot, BIOS→Bootloader, Installer-Start, Auflösungswechsel)
    **erst** `wait stable`, dann `screenshot`; niemals blind weiterklicken.
 4. Neuen Screenshot holen und prüfen, ob die Aktion gewirkt hat.
 
-Schritte 2–4 gehen in einem Aufruf: Jede Eingabe (`key`, `repeat`, `type`,
-Klicks, `move`, `scroll`, `rmove`, `rclick`, `drag`) nimmt `--screenshot`.
+Schritte 2–4 gehen in einem Aufruf: Jede Eingabe (`key`, `keys`, `repeat`,
+`type`, Klicks, `move`, `scroll`, `rmove`, `rclick`, `drag`) nimmt `--screenshot`.
 Dann wartet der Vermittler bis 1 s auf eine Bildänderung und bis 10 s auf
 ein stehendes Bild und liefert unter `screenshot` Pfad, Größe sowie
 `changed`/`stable`. Verglichen wird mit dem Bild direkt vor der Eingabe, auf
@@ -91,6 +92,8 @@ crashcart wait stable [--timeout 30] [--interval 0.1]
   rechnet Pixel im Ausschnitt zurück (`x = region.x + px / scale`). Der
   Ausschnitt ändert den Klickbezug nicht. Lies Werte, auf die es ankommt
   (Enabled/Disabled, Bootreihenfolge, Zielplatte), im Zweifel so nach.
+- Screenshots sind Wegwerfbilder: Der Vermittler behält die letzten 20 und
+  löscht sie, wenn er endet. Was bleiben soll, mit `--output` speichern.
 - `wait change` kehrt zurück, sobald sich das Bild gegenüber dem letzten
   Screenshot sichtbar ändert; speichert selbst keinen Screenshot, aktualisiert
   aber die Vergleichsbasis. Reagiert nur auf größere Änderungen; einzelne
@@ -129,6 +132,13 @@ crashcart layout           # aktuelles Layout abfragen
   `kpplus`/`kpminus` oder `F5`/`F6`; die Hilfezeile am Bildrand nennt die
   Tasten. `kp0`–`kp9` und `kpdot` tippen nur bei aktivem NumLock Ziffern
   (`info`: `leds` Bit 0), sonst wirken sie als Pfeile, Pos1, Entf usw.
+- `keys <taste[:anzahl]> …` sendet eine Tastenfolge und wartet nach jedem
+  Schritt auf ein stehendes Bild (`keys up:25 down:6 Return --screenshot`).
+  Steht das Bild nicht still, endet die Folge dort, und der Fehler nennt den
+  Schritt. Ob das richtige Menü zu sehen ist, prüft nur dein Blick auf den
+  Screenshot. Nur für bekannte Menüwege, deren Zwischenbilder keine
+  Entscheidung verlangen; Speichern, Bestätigen und Umschalten einzeln mit
+  `key` senden.
 - `key --hold <s>` hält eine Taste beliebig lange; der Vermittler frischt
   den Zustand auf, sodass auch Halten über 2 s funktioniert.
 - `repeat` drückt eine Taste über einen Zeitraum wiederholt (Boot-Fenster).
@@ -139,7 +149,7 @@ crashcart layout           # aktuelles Layout abfragen
   Antwort nennt `count` Drücke mit bestätigter Freigabe und `failed`
   übersprungene Versuche. Lässt sich die Taste am Ende nicht freigeben,
   endet `repeat` mit Exit-Code 4: dann `release` und `info` prüfen.
-- `type` hält jede Taste 10 ms. Fehlen Zeichen im Ergebnis (langsames
+- `type` hält jede Taste 20 ms. Fehlen Zeichen im Ergebnis (langsames
   BIOS), mit `--hold 0.04` wiederholen.
 - `type` tippt Text im aktuellen bzw. angegebenen Layout und schaltet das
   Sitzungslayout bei `--layout` um. Layout `us` ist Standard; Layout `de`
