@@ -101,6 +101,36 @@ class CaptureTests(unittest.TestCase):
                 capture.fetch()
             self.assertEqual(ctx.exception.kind, "hardware")
 
+    def test_without_configured_port_two_captures_run_side_by_side(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            script = _make_script(tmp_path, FAKE_USTREAMER)
+            device = tmp_path / "video"
+            device.write_bytes(b"")
+            env = {
+                "FAKE_SNAPSHOT_FILE": str(FIXTURES / "placeholder_black.jpg"),
+                "CRASHCART_USTREAMER_PORT": "",
+            }
+            with mock.patch.dict(os.environ, env):
+                captures = [
+                    UstreamerCapture(device=str(device), binary=str(script)) for _ in range(2)
+                ]
+                try:
+                    for capture in captures:
+                        capture.start()
+                    self.assertNotEqual(captures[0].port, captures[1].port)
+                    for capture in captures:
+                        self.assertEqual(capture.fetch().size, (1920, 1080))
+                finally:
+                    for capture in captures:
+                        capture.stop()
+
+    def test_configured_port_is_kept(self):
+        with mock.patch.dict(os.environ, {"CRASHCART_USTREAMER_PORT": "18080"}):
+            self.assertEqual(
+                UstreamerCapture().stream_url, "http://127.0.0.1:18080/stream"
+            )
+
     def test_start_fails_when_process_exits(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

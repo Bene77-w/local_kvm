@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import socket
 import subprocess
 import time
 import urllib.error
@@ -20,10 +21,17 @@ from .lifetime import die_with_parent, stop_process
 DEFAULT_CAPTURE_DEVICE = "/dev/v4l/by-id/usb-MACROSILICON_USB_Video-video-index0"
 DEFAULT_USTREAMER = "ustreamer"
 DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 8080
+
+
+def _free_port(host: str) -> int:
+    with socket.socket() as sock:
+        sock.bind((host, 0))
+        return sock.getsockname()[1]
 
 
 class Capture(Protocol):
+    @property
+    def stream_url(self) -> str: ...
     def start(self) -> None: ...
     def stop(self) -> None: ...
     def fetch(self, timeout: float = 3.0) -> Image.Image: ...
@@ -43,13 +51,17 @@ class UstreamerCapture:
         self.device = device or os.environ.get("CRASHCART_CAPTURE_DEVICE", DEFAULT_CAPTURE_DEVICE)
         self.binary = binary or os.environ.get("CRASHCART_USTREAMER", DEFAULT_USTREAMER)
         self.host = host
-        self.port = int(port or os.environ.get("CRASHCART_USTREAMER_PORT", DEFAULT_PORT))
+        self.port = int(port or os.environ.get("CRASHCART_USTREAMER_PORT") or 0)
         self.startup_timeout = startup_timeout
         self._process: subprocess.Popen[bytes] | None = None
 
     @property
     def snapshot_url(self) -> str:
         return f"http://{self.host}:{self.port}/snapshot"
+
+    @property
+    def stream_url(self) -> str:
+        return f"http://{self.host}:{self.port}/stream"
 
     def command(self) -> list[str]:
         return [
@@ -72,6 +84,8 @@ class UstreamerCapture:
         resolved = shutil.which(self.binary) if not os.path.isabs(self.binary) else self.binary
         if not resolved or not Path(resolved).exists():
             raise MediatorError(f"ustreamer nicht gefunden: {self.binary}", "hardware")
+        if not self.port:
+            self.port = _free_port(self.host)
         try:
             process = subprocess.Popen(
                 [resolved, *self.command()[1:]],

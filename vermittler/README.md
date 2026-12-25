@@ -31,7 +31,7 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   wenn er hart beendet wird.
 - **Capture** (`crashcart_mediator/capture.py`) startet `ustreamer`
   (`--format=MJPEG --resolution=1920x1080 --desired-fps=30`) auf
-  `127.0.0.1:8080` und holt Snapshots per HTTP. Platzhalter-Frames
+  `127.0.0.1` auf einem freien Port und holt Snapshots per HTTP. Platzhalter-Frames
   (schwarz/grün/„NO SIGNAL“) und Bilder, die `ustreamer` als offline meldet
   (`X-UStreamer-Online: false`), werden verworfen und nie als Screenshot
   ausgeliefert. Als schwarzer Platzhalter gilt nur ein Bild, in dem
@@ -106,7 +106,8 @@ Konfiguration über Umgebungsvariablen (Standardwerte in Klammern):
   `/dev/ttyACM0`)
 - `CRASHCART_CAPTURE_DEVICE`
   (`/dev/v4l/by-id/usb-MACROSILICON_USB_Video-video-index0`)
-- `CRASHCART_USTREAMER` (`ustreamer`), `CRASHCART_USTREAMER_PORT` (`8080`)
+- `CRASHCART_USTREAMER` (`ustreamer`), `CRASHCART_USTREAMER_PORT` (freier
+  Port; `info` nennt unter `stream_url` die Adresse des Live-Bilds)
 - `CRASHCART_CONTROLLER` (kein Standard; Pflicht für Eingaben)
 - `CRASHCART_PREVIEW` (automatisch bei gesetztem `DISPLAY` oder
   `WAYLAND_DISPLAY`; `0` deaktiviert das Vorschaufenster)

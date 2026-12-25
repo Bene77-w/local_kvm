@@ -391,6 +391,7 @@ class MediatorInputTests(unittest.TestCase):
 
     def test_info(self):
         info = self.mediator.info()
+        self.assertEqual(info["stream_url"], self.capture.stream_url)
         self.assertTrue(info["usb_ready"])
         self.assertEqual(info["layout"], "us")
         self.assertEqual(info["last_screenshot_size"], [1280, 720])
