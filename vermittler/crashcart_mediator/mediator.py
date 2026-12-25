@@ -35,6 +35,9 @@ BUTTON_BITS = {"left": 0x01, "right": 0x02, "middle": 0x04}
 T = TypeVar("T")
 MAX_SCROLL_AMOUNT = 1000
 MAX_KEY_COUNT = 100
+MAX_KEY_STEPS = 50
+# So viele automatisch benannte Screenshots bleiben liegen, bis der Daemon endet.
+KEPT_SCREENSHOTS = 20
 MAX_RELATIVE_DISTANCE = 20000
 
 # Gedrückte Zustände vor dem Freigabe-Watchdog der Firmware (2 s) erneut senden.
@@ -305,6 +308,7 @@ class Mediator:
             )
         )
         width, height = save_screenshot(crop, path, max_width=crop.width)
+        self.discard_screenshots(keep=KEPT_SCREENSHOTS)
         return {
             "path": str(path.resolve()),
             "width": width,
@@ -318,9 +322,20 @@ class Mediator:
         name = f"screenshot-{int(time.time() * 1000)}-{self._screenshot_counter}.png"
         return self.screenshots_dir / name
 
+    def discard_screenshots(self, keep: int = 0) -> None:
+        """Löscht automatisch benannte Screenshots bis auf die `keep` neuesten."""
+        # Der Zeitstempel im Namen sortiert nach Alter; eigene Dateien (`output`) bleiben.
+        paths = sorted(self.screenshots_dir.glob("screenshot-*.png"), reverse=True)
+        for path in paths[keep:]:
+            try:
+                path.unlink()
+            except OSError:
+                pass  # Aufräumen darf weder Screenshot noch Beenden scheitern lassen
+
     def _deliver_screenshot(self, frame: Image.Image, path: Path) -> dict:
         """Speichert das Bild und macht es zum Bezug für Klicks und `wait change`."""
         width, height = save_screenshot(frame, path, self.max_screenshot_width)
+        self.discard_screenshots(keep=KEPT_SCREENSHOTS)
         self.view.screenshot = DeliveredScreenshot(
             image_signature(frame, STALE_SIGNATURE_SIZE), width, height
         )
@@ -351,22 +366,21 @@ class Mediator:
         except MediatorError:
             return None
 
-    def settle_and_screenshot(
+    def _settle(
         self,
         before: Image.Image | None,
         change_timeout: float = 1.0,
         stable_timeout: float = 10.0,
-    ) -> dict:
-        """Wartet nach einer Eingabe auf die Reaktion des Ziels und holt dann einen Screenshot.
+    ) -> dict[str, bool]:
+        """Wartet nach einer Eingabe auf die Reaktion des Ziels.
 
         Erst bis zu `change_timeout` auf eine größere Bildänderung (das Ziel
-        reagiert oft verzögert), dann auf ein stehendes Bild. Bleibt eines aus,
-        wird trotzdem ein Screenshot geliefert. `changed` vergleicht zusätzlich
-        das volle Bild mit `before`, damit auch ein einzelner Wert zählt.
+        reagiert oft verzögert), dann auf ein stehendes Bild. Meldet, was davon
+        eingetreten ist.
         """
         if before is not None:
             self.view.wait_baseline = image_signature(before)
-        observed = {}
+        observed: dict[str, bool] = {}
         for name, wait, timeout in (
             ("changed", self.wait_change, change_timeout),
             ("stable", self.wait_stable, stable_timeout),
@@ -378,6 +392,15 @@ class Mediator:
                 if exc.kind != "timeout":
                     raise
                 observed[name] = False
+        return observed
+
+    def settle_and_screenshot(self, before: Image.Image | None) -> dict:
+        """Wartet auf die Reaktion des Ziels und holt auf jeden Fall einen Screenshot.
+
+        `changed` vergleicht zusätzlich das volle Bild mit `before`, damit auch
+        ein einzelner Wert zählt.
+        """
+        observed = self._settle(before)
         after = self._wait_valid_frame()
         if not observed["changed"]:
             observed["changed"] = before is None or has_visible_change(before, after)
@@ -417,6 +440,43 @@ class Mediator:
                     self._hold(interval)
                 self._press_and_release(modifiers, keys, hold)
         return {"spec": spec, "modifiers": modifiers, "keys": keys, "count": count}
+
+    def _parse_step(self, step: object) -> tuple[str, int]:
+        """Zerlegt `right:8` in Taste und Anzahl und prüft beides."""
+        spec = _text(step, "Schritt")
+        name, _, count = spec.rpartition(":")
+        presses = 1
+        if name and count.isdecimal():
+            spec, presses = name, int(count)
+        try:
+            parse_key_spec(spec, self._layout)
+        except ValueError as exc:
+            raise MediatorError(str(exc), "invalid") from exc
+        return spec, _integer(presses, "Anzahl", minimum=1, maximum=MAX_KEY_COUNT)
+
+    def keys(self, steps: list[str]) -> dict:
+        """Sendet eine Tastenfolge, z. B. einen festen Menüweg `ps`, `up`, `right:8`.
+
+        Nach jedem Schritt wartet sie auf ein stehendes Bild. Bleibt es aus, endet
+        die Folge dort, damit keine Taste in einem unerwarteten Menü landet.
+        """
+        if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_KEY_STEPS:
+            raise MediatorError(f"steps braucht 1 bis {MAX_KEY_STEPS} Schritte", "invalid")
+        parsed = [self._parse_step(step) for step in steps]
+        done = []
+        for number, (step, (spec, count)) in enumerate(zip(steps, parsed, strict=True), start=1):
+            try:
+                before = self.frame_before_input()
+                self.key(spec, count=count)
+                observed = self._settle(before)
+                if not observed["stable"]:
+                    raise MediatorError("Bild steht danach nicht still", "timeout")
+            except MediatorError as exc:
+                raise MediatorError(
+                    f"Folge endet bei Schritt {number} von {len(steps)} ({step}): {exc}", exc.kind
+                ) from exc
+            done.append({"step": step, "changed": observed["changed"]})
+        return {"steps": done}
 
     @staticmethod
     def _is_transient_e6(exc: MediatorError) -> bool:
@@ -493,7 +553,7 @@ class Mediator:
         self,
         text: str,
         layout: str | None = None,
-        hold: float = 0.01,
+        hold: float = 0.02,
         delay: float = 0.0,
     ) -> dict:
         text = _text(text, "text")

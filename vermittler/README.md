@@ -77,7 +77,8 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   zuschauenden Agenten verschieben die Klickprüfung des steuernden nicht.
 - **Bedienhilfen für Agents:** Jede Eingabe nimmt `--screenshot` (wartet
   auf Änderung und stehendes Bild, liefert dann einen Screenshot),
-  `key --count` drückt mehrfach, `screenshot --region` liefert einen
+  `key --count` drückt mehrfach, `keys` sendet eine Tastenfolge und wartet
+  nach jedem Schritt auf ein stehendes Bild, `screenshot --region` liefert einen
   Ausschnitt in voller Auflösung, `info` meldet unter `capture.signal` den
   Bildzustand (`ok`, `placeholder`, `offline`, `error`).
 - **Tastatur** (`keyboard.py`) enthält US- und DE-Layouts; das Layout ist
@@ -85,6 +86,10 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   Es gilt für `type` und für einzelne Zeichen in `key`/`repeat` (`key y`
   ergibt im Layout `de` ein y); benannte Tasten (`F2`, `minus`, `Delete`)
   sind physische Tasten.
+
+- **Screenshots** liegen unter `screenshots/` im Zustandsverzeichnis. Der
+  Daemon behält die letzten 20 und löscht sie beim Beenden; Dateien aus
+  `--output` rührt er nicht an. Der Live-Stream wird nicht gespeichert.
 
 ## Installation
 
@@ -124,6 +129,7 @@ vermittler/bin/crashcart screenshot
 vermittler/bin/crashcart screenshot --region 400 200 320 120
 vermittler/bin/crashcart key ctrl+alt+Delete
 vermittler/bin/crashcart key Down --count 4 --screenshot
+vermittler/bin/crashcart keys up:25 down:6 Return --screenshot
 vermittler/bin/crashcart repeat F2 --duration 10 --interval 0.15
 vermittler/bin/crashcart layout de
 vermittler/bin/crashcart type "Text mit äöüß"
@@ -141,7 +147,7 @@ vermittler/bin/crashcart info
 ```
 
 Siehe [skill/SKILL.md](skill/SKILL.md) für die vollständige
-Arbeitsanleitung für Agents.
+Arbeitsanleitung für Agents und [skill/PS4.md](skill/PS4.md) für die PS4.
 
 ## Tests
 

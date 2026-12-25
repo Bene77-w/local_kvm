@@ -103,6 +103,14 @@ KEY_TOKENS = {
     "nonusbackslash": 0x64,
     "menu": 0x65,
     "application": 0x65,
+    # Controllertasten der PS4, gemessen an Systemsoftware 13.52. L1–R3 haben keine Taste.
+    "cross": 0x28,
+    "circle": 0x29,
+    "triangle": 0x3A,
+    "square": 0x3B,
+    "options": 0x3C,
+    "share": 0x46,
+    "ps": 0x48,
 }
 
 Chords = tuple[tuple[int, int], ...]

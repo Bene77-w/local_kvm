@@ -139,6 +139,48 @@ class AgentFeatureTests(unittest.TestCase):
                 self.request("key", spec="Down", hold=0, count=count)
             self.assertEqual(ctx.exception.kind, "invalid")
 
+    def test_keys_runs_steps_and_waits_for_reaction(self):
+        result = self.request("keys", steps=["ps", "right:2", "cross"], screenshot=True)
+        reports = [report[2] for report in self.port.keyboard_reports]
+        self.assertEqual(reports, [0x48, 0, 0x4F, 0, 0x4F, 0, 0x28, 0])
+        self.assertEqual([step["step"] for step in result["steps"]], ["ps", "right:2", "cross"])
+        self.assertTrue(Path(result["screenshot"]["path"]).exists())
+
+    def test_keys_stops_at_the_step_whose_image_does_not_settle(self):
+        wait_stable = self.mediator.wait_stable
+
+        def unstable_after_second_step(**kwargs):
+            if len(self.port.keyboard_reports) >= 4:
+                raise MediatorError("Timeout: Bild wurde nicht stabil", "timeout")
+            return wait_stable(**kwargs)
+
+        self.mediator.wait_stable = unstable_after_second_step
+        with self.assertRaises(MediatorError) as ctx:
+            self.request("keys", steps=["up", "down", "Return"])
+        self.assertEqual(ctx.exception.kind, "timeout")
+        self.assertIn("Schritt 2 von 3 (down)", str(ctx.exception))
+        self.assertNotIn(0x28, [report[2] for report in self.port.keyboard_reports])
+
+    def test_keys_checks_all_steps_before_pressing_any(self):
+        for steps in (
+            [], "up", ["up", 5], ["up", "gibtsnicht"], ["up", "down:0"], ["up", "down:101"],
+            ["up:²"], ["up"] * 51,
+        ):
+            with self.subTest(steps=steps), self.assertRaises(MediatorError) as ctx:
+                self.request("keys", steps=steps)
+            self.assertEqual(ctx.exception.kind, "invalid")
+        self.assertEqual(self.port.keyboard_reports, [])
+
+    def test_only_recent_screenshots_are_kept_until_the_daemon_ends(self):
+        own = Path(self.tmp.name) / "eigenes.png"
+        self.request("screenshot", timeout=1.0, output=str(own))
+        paths = [Path(self.request("screenshot", timeout=1.0)["path"]) for _ in range(23)]
+        self.assertEqual([path.exists() for path in paths], [False] * 3 + [True] * 20)
+
+        self.daemon._cleanup()
+        self.assertFalse(any(path.exists() for path in paths))
+        self.assertTrue(own.exists())
+
     def test_region_screenshot_is_full_resolution_and_keeps_click_reference(self):
         with self.assertRaises(MediatorError) as ctx:
             self.request("screenshot", timeout=1.0, region=[0, 0, 10, 10])
@@ -187,6 +229,14 @@ class BiosKeyTests(unittest.TestCase):
         self.assertEqual(parse_key_spec("kp1"), (0, [0x59]))
         self.assertEqual(parse_key_spec("kp0"), (0, [0x62]))
         self.assertEqual(parse_key_spec("menu"), (0, [0x65]))
+
+    def test_playstation_buttons_are_keys(self):
+        for name, usage in {
+            "cross": 0x28, "circle": 0x29, "triangle": 0x3A, "square": 0x3B,
+            "options": 0x3C, "share": 0x46, "ps": 0x48,
+        }.items():
+            with self.subTest(name=name):
+                self.assertEqual(parse_key_spec(name), (0, [usage]))
 
 
 if __name__ == "__main__":

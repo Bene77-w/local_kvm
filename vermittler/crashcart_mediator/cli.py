@@ -43,6 +43,7 @@ def _socket_timeout(params: dict[str, Any]) -> float:
         + params.get("duration", 0.0)
         + params.get("count", 1) * (0.1 + params.get("hold", 0.0) + params.get("interval", 0.0))
         + len(text) * (0.1 + params.get("hold", 0.0) + params.get("delay", 0.0))
+        + len(params.get("steps", ())) * 40.0
         + (15.0 if params.get("screenshot") else 0.0)
     )
     # Ungültige (negative) Werte meldet der Daemon; hier nur nicht kürzer warten.
@@ -134,6 +135,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--count", type=int, default=1, help="so oft drücken, z. B. Down --count 5")
     p.add_argument("--interval", type=_finite_float, default=0.05, help="Pause zwischen den Drücken")
 
+    p = command("keys", "Tastenfolge senden, nach jedem Schritt auf ein stehendes Bild warten")
+    p.add_argument("steps", nargs="+", metavar="TASTE[:ANZAHL]", help="z. B. ps up right:8 cross")
+
     p = command("repeat", "Taste über einen Zeitraum wiederholen")
     p.add_argument("spec")
     p.add_argument("--duration", type=_finite_float, required=True)
@@ -143,7 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("type", "Text tippen")
     p.add_argument("text")
     p.add_argument("--layout", choices=["us", "de"], default=None)
-    hold(p, 0.01)
+    hold(p, 0.02)
     p.add_argument("--delay", type=_finite_float, default=0.0)
 
     p = command("layout", "Tastaturlayout abfragen/setzen")

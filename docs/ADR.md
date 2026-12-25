@@ -35,3 +35,7 @@ Der Daemon nimmt jede Verbindung in einem eigenen Thread an, führt Aktionen abe
 ## Klickbezug je Agent
 
 Bezugsbild für die Aktualitätsprüfung und Basis für `wait change` hält der Daemon je Agentenkennung. Mit einem gemeinsamen Bezugsbild verschob der Screenshot eines zuschauenden Agenten die Prüfung: Der steuernde Agent konnte nach einem Bildwechsel, den er nie gesehen hatte, mit alten Koordinaten klicken. Das Tastaturlayout bleibt gemeinsam, weil es eine Eigenschaft des Ziels ist.
+
+## Menüwege sind Tastenfolgen, keine eingebauten PS4-Befehle
+
+`keys` sendet eine beliebige Folge und wartet nach jedem Schritt auf ein stehendes Bild; die Wege der PS4 stehen als Beispiele in `skill/PS4.md`. Eingebaute Befehle wie `ps4 netzwerk` oder ein eigener PS4-Vermittler wurden verworfen: Menüs ändern sich mit Sprache und Systemsoftware, eine Anleitung ist schneller angepasst als Code, und jede Korrektur am Vermittler müsste sonst doppelt gepflegt werden. Preis: Ob der Weg am richtigen Ort endet, prüft der Agent am letzten Screenshot, nicht der Vermittler.

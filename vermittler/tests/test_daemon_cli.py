@@ -593,12 +593,13 @@ class CliTests(unittest.TestCase):
             (["move", "1", "2"], "move", {"x": 1, "y": 2}),
             (["layout"], "layout", {}),
             (["wait", "stable", "--timeout", "2"], "wait_stable", {"timeout": 2.0, "interval": 0.1}),
-            (["type", "ab"], "type", {"text": "ab", "hold": 0.01, "delay": 0.0}),
+            (["type", "ab"], "type", {"text": "ab", "hold": 0.02, "delay": 0.0}),
             (
                 ["key", "Down", "--count", "5", "--screenshot"],
                 "key",
                 {"spec": "Down", "hold": 0.08, "count": 5, "interval": 0.05, "screenshot": True},
             ),
+            (["keys", "ps", "right:8"], "keys", {"steps": ["ps", "right:8"]}),
             (
                 ["screenshot", "--region", "1", "2", "30", "40"],
                 "screenshot",
