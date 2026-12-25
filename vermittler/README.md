@@ -59,7 +59,10 @@ die CLI `vermittler/bin/crashcart` mit ihm und greifen nie direkt auf
   bestätigter Freigabe. Ohne einen erfolgreichen Tastendruck oder ohne
   bestätigte Freigabe schlägt der Befehl fehl. Antworten werden am Header
   `57 AB` und der Prüfsumme neu synchronisiert, Störbytes und verspätete
-  Antworten übersprungen.
+  Antworten übersprungen. Wird das COM-Kabel abgezogen, scheitert der nächste
+  Befehl mit Exit-Code `4`; danach öffnet jeder Befehl den Port neu, ohne
+  Daemon oder Stream neu zu starten. Die gescheiterte Eingabe wird nicht
+  nachgeholt.
 - **Halten:** `--hold` über 0,5 s sendet den gedrückten Zustand alle 0,5 s
   erneut, damit der Freigabe-Watchdog der Firmware (2 s) nicht vorzeitig
   loslässt.

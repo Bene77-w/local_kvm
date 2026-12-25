@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import glob
 import os
+import termios
 import time
-from typing import Protocol
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any, Protocol
 
 from .errors import MediatorError
 from .protocol import (
@@ -49,11 +52,20 @@ def resolve_serial_port(explicit: str | None = None) -> str:
 
 
 class PyserialTransport:
-    """Hält den COM-Port dauerhaft offen; DTR/RTS bleiben auf Standard (High)."""
+    """Hält den COM-Port offen; DTR/RTS bleiben auf Standard (High).
+
+    Ein abgezogenes Kabel macht den offenen Deskriptor dauerhaft unbrauchbar. Der
+    betroffene Befehl scheitert dann mit OSError, der nächste öffnet den Port neu.
+    """
 
     def __init__(self, port: str | None = None, baud_rate: int = DEFAULT_BAUD_RATE):
+        # Einmal auflösen: ohne Kabel fehlt der by-id-Pfad, und der Ersatzpfad
+        # /dev/ttyACM0 könnte dann ein fremdes Gerät sein.
         self.port = resolve_serial_port(port)
         self.baud_rate = baud_rate
+        self._serial: Any = self._open()
+
+    def _open(self) -> Any:
         try:
             import serial  # lazy: Tests gegen Fake-COM brauchen pyserial nicht
         except ImportError as exc:
@@ -62,28 +74,48 @@ class PyserialTransport:
                 "hardware",
             ) from exc
         try:
-            self._serial = serial.Serial(
+            return serial.Serial(
                 self.port,
-                baudrate=baud_rate,
+                baudrate=self.baud_rate,
                 timeout=0.05,
                 write_timeout=0.5,
                 exclusive=True,
             )
-        except (serial.SerialException, OSError) as exc:
+        except (OSError, termios.error) as exc:
             raise MediatorError(f"COM-Port {self.port} nicht verfügbar: {exc}", "hardware") from exc
 
+    @contextmanager
+    def _connected(self) -> Iterator[Any]:
+        if self._serial is None:
+            self._serial = self._open()
+        try:
+            yield self._serial
+        except (OSError, termios.error) as exc:  # termios.error ist kein OSError
+            self.close()
+            raise OSError(
+                f"Verbindung zu {self.port} verloren, der nächste Befehl öffnet sie neu: {exc}"
+            ) from exc
+
     def write(self, data: bytes) -> None:
-        self._serial.write(data)
-        self._serial.flush()
+        with self._connected() as port:
+            port.write(data)
+            port.flush()
 
     def read(self, size: int) -> bytes:
-        return self._serial.read(size)
+        with self._connected() as port:
+            return port.read(size)
 
     def discard_input(self) -> None:
-        self._serial.reset_input_buffer()
+        with self._connected() as port:
+            port.reset_input_buffer()
 
     def close(self) -> None:
-        self._serial.close()
+        port, self._serial = self._serial, None
+        if port is not None:
+            try:
+                port.close()
+            except OSError:
+                pass  # Gerät ist schon weg
 
 
 class Ch9329Client:
